@@ -3,17 +3,59 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrcaFlow v2.2 — AI 时代产品研发工作台原型</title>
+  <title>OrcaFlow v2.3 — AI 时代产品研发工作台原型</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
+    /* Standalone Dark Theme (default when opened directly in browser) */
+    :root, html.theme-dark {
+      --background: #0d1117;
+      --content: #0f141b;
+      --sidebar: #131922;
+      --card: #161d27;
+      --card-border: #253041;
+      --border: #232d3d;
+      --foreground: #e6edf3;
+      --muted-foreground: #8b98a9;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --chart-2: #06b6d4;
+      --chart-4: #a855f7;
+    }
+    /* Standalone Light Theme */
+    html.theme-light {
+      --background: #f6f8fa;
+      --content: #f8fafc;
+      --sidebar: #ffffff;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --chart-2: #0891b2;
+      --chart-4: #9333ea;
+    }
+
     * { box-sizing: border-box; }
     body {
       background: var(--background);
       color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       font-size: 13px;
       margin: 0;
       padding: 0;
       overflow: hidden;
+    }
+    select option {
+      background: var(--card);
+      color: var(--foreground);
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -86,6 +128,10 @@
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
+      <button id="themeToggleBtn" onclick="toggleStandaloneTheme()" title="切换深色/浅色主题"
+        class="text-xs px-2.5 py-1.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] transition cursor-pointer">
+        ☀️ 浅色
+      </button>
       <button onclick="simulateExternalSync()" class="text-xs px-2.5 py-1.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] transition cursor-pointer">
         <span id="syncLabel">同步云效</span>
       </button>
@@ -2934,6 +2980,24 @@
         }
       }
     }
+
+    function toggleStandaloneTheme() {
+      const root = document.documentElement;
+      const isLight = root.classList.toggle('theme-light');
+      root.classList.toggle('theme-dark', !isLight);
+      const btn = document.getElementById('themeToggleBtn');
+      if (btn) btn.textContent = isLight ? '🌙 深色' : '☀️ 浅色';
+      try { localStorage.setItem('orcaflow-theme', isLight ? 'light' : 'dark'); } catch (_) {}
+    }
+
+    (function initStandaloneTheme() {
+      let saved = 'dark';
+      try { saved = localStorage.getItem('orcaflow-theme') || 'dark'; } catch (_) {}
+      const isLight = saved === 'light';
+      document.documentElement.classList.add(isLight ? 'theme-light' : 'theme-dark');
+      const btn = document.getElementById('themeToggleBtn');
+      if (btn) btn.textContent = isLight ? '🌙 深色' : '☀️ 浅色';
+    })();
 
     render();
   </script>
