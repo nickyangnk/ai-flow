@@ -9,7 +9,7 @@ export function ensureKbRoot(kbRootPath: string, spaceId: string): void {
   for (const d of dirs) {
     mkdirSync(join(kbRootPath, d), { recursive: true })
   }
-  const seedDocs = DEFAULT_KB_DOCS[spaceId] || DEFAULT_KB_DOCS['core-trade']
+  const seedDocs = DEFAULT_KB_DOCS[spaceId] || DEFAULT_KB_DOCS['default-team']
   for (const [relPath, content] of Object.entries(seedDocs)) {
     const abs = join(kbRootPath, relPath)
     if (!existsSync(abs)) {

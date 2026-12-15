@@ -1,9 +1,13 @@
 import type {
+  AiEngineConfig,
   AutonomyPreset,
   CliAgentProfile,
+  LlmApiProvider,
+  PluginConfigItem,
   PolicyMatrix,
   PolicyRowKey,
-  WorkbenchState
+  WorkbenchState,
+  WorkflowDefinition
 } from './types'
 
 export const POLICY_ROWS: Array<{ key: PolicyRowKey; label: string; desc: string }> = [
@@ -73,7 +77,163 @@ export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
   }
 ]
 
+export const DEFAULT_LLM_PROVIDERS: LlmApiProvider[] = [
+  {
+    id: 'openai-compat',
+    name: 'OpenAI 兼容接口（DeepSeek / 通义千问 / 中转站）',
+    protocol: 'openai_compat',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    model: 'deepseek-chat',
+    enabled: false
+  },
+  {
+    id: 'anthropic-api',
+    name: 'Anthropic Claude API',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    apiKey: '',
+    model: 'claude-sonnet-4-20250514',
+    enabled: false
+  }
+]
+
+export const DEFAULT_AI_ENGINE_CONFIG: AiEngineConfig = {
+  defaultMode: 'cli',
+  defaultCliId: 'claude-code',
+  defaultApiProviderId: 'openai-compat',
+  analysisMode: 'api',
+  analysisCliId: 'claude-code',
+  analysisApiProviderId: 'openai-compat',
+  reviewerMode: 'cli',
+  reviewerCliId: 'codex',
+  reviewerApiProviderId: 'anthropic-api',
+  maxConcurrentWorkers: 4,
+  nodeTimeoutMin: 20
+}
+
+export const DEFAULT_PLUGINS: PluginConfigItem[] = [
+  {
+    id: 'yunxiao-projex',
+    category: '工作项与巡检源',
+    name: '阿里云效 Projex（含腾讯文档需求链接）',
+    desc: '拉取云效需求、任务、线上缺陷与测试 Bug，自动识别需求关联的腾讯文档链接并落盘至 .kb/',
+    connected: false,
+    detail: '支持组织 ID + 个人访问令牌（待配置）',
+    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'orgId=your-org; tencentDocCookie=' }
+  },
+  {
+    id: 'gitlab-selfhosted',
+    category: '工作项与巡检源',
+    name: '自建 GitLab（仓库 / Issues / MR）',
+    desc: '对接团队私有化部署 GitLab，拉取 Issue 与 MR 状态并配合本地 Worktree',
+    connected: false,
+    detail: '私有化 GitLab API（待配置）',
+    config: { endpoint: 'https://gitlab.your-company.internal/api/v4', token: '', extra: 'projectId=' }
+  },
+  {
+    id: 'yunxiao-flow',
+    category: '发布适配器',
+    name: '阿里云效 Flow',
+    desc: '触发阿里云效 Dev / Test / Staging / Prod 流水线并轮询发布状态',
+    connected: false,
+    detail: '支持多环境流水线 ID 映射',
+    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'pipelineId=' }
+  },
+  {
+    id: 'jenkins-selfhosted',
+    category: '发布适配器',
+    name: '自建 Jenkins',
+    desc: '触发私有部署 Jenkins Job（支持 API Token、带参数构建分支/Tag 与构建日志轮询）',
+    connected: false,
+    detail: '支持 buildWithParameters + 状态轮询',
+    config: { endpoint: 'https://jenkins.your-company.internal/job/your-service/buildWithParameters', token: '', extra: 'user:apiToken' }
+  },
+  {
+    id: 'webhook',
+    category: '发布适配器',
+    name: '通用 Webhook（真实 HTTP 执行）',
+    desc: '向任意 CI/CD 或飞书/钉钉/企微流水线发送 POST Webhook 触发部署',
+    connected: true,
+    detail: '已支持真实 HTTP POST 触发',
+    config: { endpoint: 'https://httpbin.org/post', token: '', extra: 'Timeout 30s' }
+  },
+  {
+    id: 'shell',
+    category: '发布适配器',
+    name: '本地 Shell 脚本（真实本机执行）',
+    desc: '直接在仓库目录运行本机部署命令（如 pnpm deploy / mvn / kubectl）',
+    connected: true,
+    detail: '已支持真实本机命令执行',
+    config: { endpoint: 'echo "[OrcaFlow Deploy] env=$ORCA_ENV tag=$ORCA_TAG"', token: '', extra: 'Shell: PowerShell/sh' }
+  },
+  {
+    id: 'kb-local-git',
+    category: '知识库同步',
+    name: '本地 .kb/（Git 仓库同步）',
+    desc: '直接读写本地 .kb/ 目录并通过 Codeup / GitLab Git 推送共享，零外部依赖',
+    connected: true,
+    isKbProvider: true,
+    detail: '当前默认：本地 Markdown + Git 版本留痕',
+    config: { endpoint: 'origin/main', token: '', extra: 'autoCommit=true' }
+  },
+  {
+    id: 'kb-tencent-doc',
+    category: '知识库同步',
+    name: '腾讯文档链接解析与同步',
+    desc: '解析阿里云效需求中关联的腾讯文档链接正文，支持文档变更回写提醒与同步',
+    connected: false,
+    isKbProvider: true,
+    detail: '适配云效需求点关联腾讯文档场景',
+    config: { endpoint: 'https://docs.qq.com', token: '', extra: '解析模式：API / 导出同步' }
+  },
+  {
+    id: 'kb-yunxiao',
+    category: '知识库同步',
+    name: '阿里云效知识库',
+    desc: '本地 .kb/ 变更自动同步至阿里云效团队知识库空间',
+    connected: false,
+    isKbProvider: true,
+    detail: '目标空间：待配置',
+    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'spaceId=' }
+  }
+]
+
+export const DEFAULT_WORKFLOWS: Record<string, WorkflowDefinition> = {
+  'default-rd': {
+    id: 'team-standard-rd',
+    name: '标准产品研发流程',
+    file: 'workflows/default-rd.workflow.yaml',
+    nodes: [
+      { id: 'scanner_claim', name: '同步或新建任务/缺陷/工单', type: 'scanner', executor: '阿里云效 Projex / 本地新建', adapter: 'yunxiao-projex', approvalMode: 'inherit', hasLoop: false, desc: '自动识别云效关联腾讯文档链接并写入 00-intake.md' },
+      { id: 'analyze', name: 'AI 读取代码仓与 .kb/ 知识库', type: 'agent', executor: '按设置（API / CLI）', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '生成 01-requirement.md、02-solution.md 与知识库冲突提案' },
+      { id: 'confirm_req', name: '需求确认（智能决策门）', type: 'gate', policyKey: 'requirement', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '冲突检测 + 按矩阵决定人工/AI放行' },
+      { id: 'confirm_sol', name: '方案确认（智能决策门）', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '命中高危红线（payment/DDL）强制刹车转人工' },
+      { id: 'coding', name: '多仓库 Worktree 并行编码', type: 'agent', executor: '按设置（编码引擎）', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '按方案拆分多仓库创建真实 Git Worktree 并行编码与跑单测' },
+      { id: 'code_review', name: '代码 Diff 审核（编审分离）', type: 'gate', policyKey: 'code_review', executor: '独立审查引擎 / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '编码与审查强制异构隔离，支持行级批注打回' },
+      { id: 'deploy_dev_test', name: '发布 Dev / Test / Staging 验证', type: 'action', executor: '发布适配器（云效 Flow / Jenkins）', adapter: 'yunxiao-flow', approvalMode: 'inherit', hasLoop: true, desc: '验证失败或提 Bug 触发归因分析与自动修复回环' },
+      { id: 'release_prod', name: '预上线池 → 填上线计划表 → 发生产', type: 'release_pool', executor: 'AI 填表 + 发布适配器', adapter: 'jenkins-selfhosted', approvalMode: 'inherit', hasLoop: false, desc: '支持批次聚合或单任务直发，安全锁确认后打 Tag 发生产' }
+    ]
+  },
+  hotfix: {
+    id: 'team-hotfix',
+    name: '紧急生产缺陷热修复',
+    file: 'workflows/hotfix.workflow.yaml',
+    nodes: [
+      { id: 'locate_bug', name: 'AI 读取告警与代码快速定位', type: 'agent', executor: '按设置（API / CLI）', adapter: 'yunxiao-projex', approvalMode: 'inherit', hasLoop: false, desc: '定位生产缺陷根因并给出最小修复方案' },
+      { id: 'confirm_fix', name: '热修复方案快速确认', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'human', hasLoop: false, desc: '确认影响面与回滚方案' },
+      { id: 'hotfix_code', name: 'Hotfix Worktree 修复与回归单测', type: 'agent', executor: '按设置（编码引擎）', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '基于生产分支切 hotfix 修复' },
+      { id: 'code_review', name: '代码 Diff 审核', type: 'gate', policyKey: 'code_review', executor: '独立审查引擎 / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '快速审核最小变更' },
+      { id: 'staging_prod', name: '直发 Staging → 单任务直发生产', type: 'action', executor: '发布适配器（云效 Flow / Jenkins）', adapter: 'jenkins-selfhosted', approvalMode: 'inherit', hasLoop: true, desc: '跳过 Dev/Test 加快热修复发布' }
+    ]
+  }
+}
+
 export const DEFAULT_KB_DOCS: Record<string, Record<string, string>> = {
+  'default-team': {
+    '_meta/architecture.md': `# 团队服务架构与代码仓说明\n\n> 在「设置 → 团队空间与仓库」绑定你的阿里云效 Codeup / 自建 GitLab 本地目录后，可在此补充仓库职责与核心规范，AI 读取需求与写代码时会自动参考本文件。\n`,
+    '_meta/deploy-rules.md': `# 分支与发布规范\n\n1. 开发分支命名建议：\`feat/{ITEM-ID}-{repo}\` 或 \`hotfix/{ITEM-ID}\`\n2. 高危目录（支付 / 鉴权 / DB 迁移）默认强制人工方案确认\n3. 发布工具支持阿里云效 Flow、自建 Jenkins、Webhook 或本地 Shell\n`
+  },
   'core-trade': {
     '_meta/coupon-rules.md': `# 满减券部分退款业务规则 (v1 · 现行基线)\n\n## 部分子订单退款规则\n- 用户发起部分子订单退款时：整单不退满减券，仅退还实付现金。\n- 多张券叠加场景：按平台券优先原则不拆分。\n- 运费券：不参与任何分摊计算。\n`,
     '_meta/architecture.md': `# 核心交易研发组服务拓扑\n\n- \`order-service\`: 订单主域、退款分摊、报表导出\n- \`coupon-service\`: 满减券、平台券核销与过期扫描\n- \`payment-gateway\` [高危红线]: 渠道支付回调与清结算账务\n- \`admin-web\`: 运营后台 React 管理端\n`,
@@ -81,7 +241,57 @@ export const DEFAULT_KB_DOCS: Record<string, Record<string, string>> = {
   },
   'growth-fe': {
     '_meta/architecture.md': `# 增长前端架构\n\n- \`growth-web\`: 营销活动落地页 (Next.js)\n- \`miniapp-h5\`: 微信生态 H5 与小程序\n- \`bff-edge\`: 边缘聚合层\n`,
-    '_meta/deploy-rules.md': `# 前端三环境发布规范\n\n1. PR 自动生成 Preview 预览地址\n2. 合并 main 分支后由 GitHub Actions 自动构建发布 CDN\n`
+    '_meta/deploy-rules.md': `# 前端三环境发布规范\n\n1. PR 自动生成 Preview 预览地址\n2. 合并 main 分支后由流水线自动构建发布\n`
+  }
+}
+
+/** 干净的正式工作区默认初始状态（无演示假任务/假审批） */
+export function createCleanState(defaultKbBaseDir = '.kb'): WorkbenchState {
+  const defaultKb = `${defaultKbBaseDir}/default-team`
+  return {
+    isDemoData: false,
+    spaceId: 'default-team',
+    spaces: {
+      'default-team': {
+        id: 'default-team',
+        name: '我的研发团队',
+        kbPath: defaultKb,
+        syncSource: '阿里云效 Projex',
+        defaultDeploy: 'yunxiao-flow',
+        defaultWorkflowId: 'default-rd',
+        repos: []
+      }
+    },
+    activePreset: 'L1',
+    policyMatrix: JSON.parse(JSON.stringify(PRESET_MATRICES.L1)),
+    guardrails: {
+      highRiskPaths: true,
+      highRiskPattern: '**/payment/**, **/migrations/**, **/auth/**',
+      maxAutoRetries: 3,
+      minConfidence: 90,
+      enforceHeterogeneousReview: true,
+      kbConflictStop: true
+    },
+    aiEngine: JSON.parse(JSON.stringify(DEFAULT_AI_ENGINE_CONFIG)),
+    llmProviders: JSON.parse(JSON.stringify(DEFAULT_LLM_PROVIDERS)),
+    scanner: {
+      enabled: false,
+      intervalSec: 120,
+      rules: '阿里云效 Projex · 待配置拉取规则',
+      lastSyncTime: '尚未同步',
+      feed: []
+    },
+    autopilotRuns: [],
+    workItems: [],
+    approvals: [],
+    inlineComments: [],
+    releasePlans: [],
+    selectedPoolIds: [],
+    workflows: JSON.parse(JSON.stringify(DEFAULT_WORKFLOWS)),
+    plugins: JSON.parse(JSON.stringify(DEFAULT_PLUGINS)),
+    activeKbProvider: '本地 .kb/（Git 仓库同步）',
+    kbHistory: {},
+    agentProfiles: [...DEFAULT_AGENT_PROFILES]
   }
 }
 
@@ -89,31 +299,33 @@ export function createInitialState(defaultKbBaseDir = '.kb'): WorkbenchState {
   const coreKb = `${defaultKbBaseDir}/core-trade`
   const feKb = `${defaultKbBaseDir}/growth-fe`
   return {
+    isDemoData: true,
     spaceId: 'core-trade',
     spaces: {
       'core-trade': {
         id: 'core-trade',
-        name: '核心交易研发组',
+        name: '核心交易研发组（示例）',
         kbPath: coreKb,
-        syncSource: '阿里云效',
-        defaultDeploy: 'yunxiao_flow',
+        syncSource: '阿里云效 Projex',
+        defaultDeploy: 'yunxiao-flow',
+        defaultWorkflowId: 'default-rd',
         repos: [
-          { name: 'order-service', localPath: '', highRisk: false },
-          { name: 'coupon-service', localPath: '', highRisk: false },
-          { name: 'admin-web', localPath: '', highRisk: false },
-          { name: 'payment-gateway', localPath: '', highRisk: true }
+          { name: 'order-service', localPath: '', remoteType: 'codeup', defaultBranch: 'main', testCommand: 'pnpm test', highRisk: false },
+          { name: 'coupon-service', localPath: '', remoteType: 'codeup', defaultBranch: 'main', testCommand: 'pnpm test', highRisk: false },
+          { name: 'admin-web', localPath: '', remoteType: 'gitlab', defaultBranch: 'main', testCommand: 'pnpm test', highRisk: false },
+          { name: 'payment-gateway', localPath: '', remoteType: 'codeup', defaultBranch: 'main', testCommand: 'mvn test', highRisk: true }
         ]
       },
       'growth-fe': {
         id: 'growth-fe',
-        name: '增长前端团队',
+        name: '增长前端团队（示例）',
         kbPath: feKb,
-        syncSource: 'GitHub',
-        defaultDeploy: 'github_actions',
+        syncSource: '自建 GitLab',
+        defaultDeploy: 'jenkins-selfhosted',
+        defaultWorkflowId: 'default-rd',
         repos: [
-          { name: 'growth-web', localPath: '', highRisk: false },
-          { name: 'miniapp-h5', localPath: '', highRisk: false },
-          { name: 'bff-edge', localPath: '', highRisk: false }
+          { name: 'growth-web', localPath: '', remoteType: 'gitlab', defaultBranch: 'main', testCommand: 'pnpm test', highRisk: false },
+          { name: 'miniapp-h5', localPath: '', remoteType: 'gitlab', defaultBranch: 'main', testCommand: 'pnpm test', highRisk: false }
         ]
       }
     },
@@ -127,6 +339,8 @@ export function createInitialState(defaultKbBaseDir = '.kb'): WorkbenchState {
       enforceHeterogeneousReview: true,
       kbConflictStop: true
     },
+    aiEngine: JSON.parse(JSON.stringify(DEFAULT_AI_ENGINE_CONFIG)),
+    llmProviders: JSON.parse(JSON.stringify(DEFAULT_LLM_PROVIDERS)),
     scanner: {
       enabled: true,
       intervalSec: 120,
@@ -609,45 +823,9 @@ export function createInitialState(defaultKbBaseDir = '.kb'): WorkbenchState {
       }
     ],
     selectedPoolIds: ['TASK-185', 'BUG-876', 'TICKET-790'],
-    workflows: {
-      'default-rd': {
-        id: 'team-standard-rd',
-        name: '标准产品研发流程',
-        file: 'workflows/default-rd.workflow.yaml',
-        nodes: [
-          { id: 'scanner_claim', name: '巡检扫描认领任务/缺陷/工单', type: 'scanner', executor: 'Scanner Daemon', adapter: 'yunxiao_projex', approvalMode: 'inherit', hasLoop: false, desc: '按规则自动认领或人工新建入池' },
-          { id: 'analyze', name: 'AI 读取代码仓与 .kb/ 知识库', type: 'agent', executor: 'cli_agent (claude-code)', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '生成 01-requirement.md 与 02-solution.md' },
-          { id: 'confirm_req', name: '需求确认（智能决策门）', type: 'gate', policyKey: 'requirement', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '冲突检测 + 按矩阵或覆盖策略决定人工/AI放行' },
-          { id: 'confirm_sol', name: '方案确认（智能决策门）', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '命中高危红线（payment/DDL）强制刹车转人工' },
-          { id: 'coding', name: '多仓库 Worktree 并行编码', type: 'agent', executor: 'cli_agent (codex)', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '创建真实 Git Worktree 并拉起本机 CLI Agent 编码' },
-          { id: 'code_review', name: '代码 Diff 审核（编审分离）', type: 'gate', policyKey: 'code_review', executor: '独立审查 Agent / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '编码与审查强制异构隔离，支持行级批注打回' },
-          { id: 'deploy_dev_test', name: '发布 Dev / Test / Staging 验证', type: 'action', executor: 'CI/CD 适配器', adapter: 'webhook', approvalMode: 'inherit', hasLoop: true, desc: '验证失败或提 Bug 触发 Agent 自愈回环' },
-          { id: 'release_prod', name: '预上线池 → 填上线计划表 → 发生产', type: 'release_pool', executor: 'llm_api + CI/CD', adapter: 'shell', approvalMode: 'inherit', hasLoop: false, desc: '支持批次聚合或单任务直发，安全锁确认后打 Tag 发生产' }
-        ]
-      },
-      hotfix: {
-        id: 'team-hotfix',
-        name: '紧急生产缺陷热修复',
-        file: 'workflows/hotfix.workflow.yaml',
-        nodes: [
-          { id: 'locate_bug', name: 'AI 读取告警与代码快速定位', type: 'agent', executor: 'cli_agent (claude-code)', adapter: 'yunxiao_projex', approvalMode: 'inherit', hasLoop: false, desc: '定位生产缺陷根因并给出最小修复方案' },
-          { id: 'confirm_fix', name: '热修复方案快速确认', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'human', hasLoop: false, desc: '确认影响面与回滚方案' },
-          { id: 'hotfix_code', name: 'Hotfix Worktree 修复与回归单测', type: 'agent', executor: 'cli_agent (claude-code)', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '基于生产分支切 hotfix 修复' },
-          { id: 'code_review', name: '代码 Diff 审核', type: 'gate', policyKey: 'code_review', executor: '独立审查 Agent / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '快速审核最小变更' },
-          { id: 'staging_prod', name: '直发 Staging → 单任务直发生产', type: 'action', executor: 'CI/CD 适配器', adapter: 'webhook', approvalMode: 'inherit', hasLoop: true, desc: '跳过 Dev/Test 加快热修复发布' }
-        ]
-      }
-    },
-    plugins: [
-      { id: 'yunxiao-projex', category: '工作项与巡检源', name: '阿里云效 Projex', desc: '定时扫描拉取任务/生产缺陷/工单及测试 Bug', connected: true, detail: '每 120s 增量巡检', config: { endpoint: 'https://devops.aliyuncs.com/org/core-trade', token: '', extra: 'label:ai-ready, P1/P2' } },
-      { id: 'webhook', category: '发布适配器', name: '通用 Webhook（真实 HTTP 执行）', desc: '向任意 CI/CD 或飞书/钉钉流水线发送 POST Webhook 触发部署', connected: true, detail: '支持真实 HTTP POST 触发', config: { endpoint: 'https://httpbin.org/post', token: '', extra: 'Timeout 30s' } },
-      { id: 'shell', category: '发布适配器', name: '本地 Shell 脚本（真实本机执行）', desc: '直接在仓库目录运行本机部署命令（如 npm run deploy / kubectl）', connected: true, detail: '支持真实本机命令执行', config: { endpoint: 'echo "[OrcaFlow Deploy] Deploying env=$ORCA_ENV tag=$ORCA_TAG"', token: '', extra: 'Shell: PowerShell/sh' } },
-      { id: 'yunxiao-flow', category: '发布适配器', name: '阿里云效 Flow', desc: '触发 Dev / Test / Staging / Prod 流水线并轮询状态', connected: true, detail: '已绑定 4 环境流水线', config: { endpoint: 'https://devops.aliyuncs.com/flow/run', token: '', extra: '轮询间隔 10s' } },
-      { id: 'kb-yunxiao', category: '知识库同步', name: '阿里云效知识库', desc: '本地 .kb/ 变更自动同步至阿里云效团队知识库空间', connected: true, isKbProvider: true, detail: '目标空间：交易研发知识库', config: { endpoint: 'mcp://yunxiao-kb/space/trade-rd', token: '', extra: '冲突确认后自动同步' } },
-      { id: 'kb-feishu', category: '知识库同步', name: '飞书文档 MCP', desc: '将本地 .kb/ 需求、方案与上线表双向同步到飞书云文档', connected: false, isKbProvider: true, detail: '可一键切换使用', config: { endpoint: 'mcp://feishu-wiki/space/rd-base', token: '', extra: '同步飞书多维表格上线表' } },
-      { id: 'kb-yuque', category: '知识库同步', name: '语雀知识库', desc: '将 .kb/ 标准化 Markdown 同步至语雀知识库', connected: false, isKbProvider: true, detail: '可一键切换使用', config: { endpoint: 'https://www.yuque.com/api/v2/repos/rd/kb', token: '', extra: '自动生成更新日志' } }
-    ],
-    activeKbProvider: '阿里云效知识库',
+    workflows: JSON.parse(JSON.stringify(DEFAULT_WORKFLOWS)),
+    plugins: JSON.parse(JSON.stringify(DEFAULT_PLUGINS)),
+    activeKbProvider: '本地 .kb/（Git 仓库同步）',
     kbHistory: {},
     agentProfiles: [...DEFAULT_AGENT_PROFILES]
   }

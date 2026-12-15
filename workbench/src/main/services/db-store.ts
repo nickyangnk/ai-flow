@@ -1,53 +1,215 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createInitialState } from '../../shared/seed'
-import type { WorkbenchState } from '../../shared/types'
+import {
+  createCleanState,
+  createInitialState,
+  DEFAULT_AI_ENGINE_CONFIG,
+  DEFAULT_LLM_PROVIDERS,
+  DEFAULT_PLUGINS,
+  DEFAULT_WORKFLOWS
+} from '../../shared/seed'
+import type { StorageSummary, WorkbenchState } from '../../shared/types'
 import { ensureKbRoot } from './kb-service'
 
+interface SettingsPartition {
+  activePreset: WorkbenchState['activePreset']
+  policyMatrix: WorkbenchState['policyMatrix']
+  guardrails: WorkbenchState['guardrails']
+  aiEngine: WorkbenchState['aiEngine']
+  llmProviders: WorkbenchState['llmProviders']
+  plugins: WorkbenchState['plugins']
+  activeKbProvider: WorkbenchState['activeKbProvider']
+  agentProfiles: WorkbenchState['agentProfiles']
+}
+
+interface SpacesPartition {
+  spaceId: WorkbenchState['spaceId']
+  spaces: WorkbenchState['spaces']
+  workflows: WorkbenchState['workflows']
+}
+
+interface RuntimePartition {
+  isDemoData?: boolean
+  scanner: WorkbenchState['scanner']
+  autopilotRuns: WorkbenchState['autopilotRuns']
+  workItems: WorkbenchState['workItems']
+  approvals: WorkbenchState['approvals']
+  inlineComments: WorkbenchState['inlineComments']
+  releasePlans: WorkbenchState['releasePlans']
+  selectedPoolIds: WorkbenchState['selectedPoolIds']
+  kbHistory: WorkbenchState['kbHistory']
+}
+
+let writeSeq = 0
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  writeSeq++
+  const tmp = `${filePath}.${process.pid}.${writeSeq}.tmp`
+  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
+  renameSync(tmp, filePath)
+}
+
+function readJsonSafe<T>(filePath: string): T | null {
+  if (!existsSync(filePath)) return null
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
 export class LocalStateStore {
-  private readonly filePath: string
+  private readonly dataDir: string
+  private readonly runsDir: string
+  private readonly settingsPath: string
+  private readonly spacesPath: string
+  private readonly runtimePath: string
   private readonly defaultKbBaseDir: string
   private cache: WorkbenchState | null = null
 
   constructor(userDataDir: string) {
-    this.filePath = join(userDataDir, 'orcaflow-state.json')
+    this.dataDir = join(userDataDir, 'data')
+    this.runsDir = join(userDataDir, 'runs')
+    this.settingsPath = join(this.dataDir, 'settings.json')
+    this.spacesPath = join(this.dataDir, 'spaces.json')
+    this.runtimePath = join(this.dataDir, 'runtime.json')
     this.defaultKbBaseDir = join(userDataDir, 'kb')
+    mkdirSync(this.dataDir, { recursive: true })
+    mkdirSync(this.runsDir, { recursive: true })
+  }
+
+  getRunsDir(): string {
+    return this.runsDir
+  }
+
+  getDefaultKbBaseDir(): string {
+    return this.defaultKbBaseDir
   }
 
   load(): WorkbenchState {
     if (this.cache) return this.cache
-    if (existsSync(this.filePath)) {
-      try {
-        const raw = readFileSync(this.filePath, 'utf8')
-        const parsed = JSON.parse(raw) as WorkbenchState
-        if (parsed && parsed.spaces && parsed.workItems) {
-          this.cache = parsed
-          this.ensureSpacesKb(parsed)
-          return parsed
-        }
-      } catch {
-        // Fallback to fresh seed if corrupted
+
+    const s = readJsonSafe<Partial<SettingsPartition>>(this.settingsPath)
+    const sp = readJsonSafe<Partial<SpacesPartition>>(this.spacesPath)
+    const rt = readJsonSafe<Partial<RuntimePartition>>(this.runtimePath)
+
+    if (s && sp && rt && sp.spaces && Object.keys(sp.spaces).length > 0) {
+      const base = createCleanState(this.defaultKbBaseDir)
+      const merged: WorkbenchState = {
+        ...base,
+        ...rt,
+        ...sp,
+        ...s,
+        aiEngine: { ...DEFAULT_AI_ENGINE_CONFIG, ...(s.aiEngine || {}) },
+        llmProviders:
+          Array.isArray(s.llmProviders) && s.llmProviders.length > 0
+            ? s.llmProviders
+            : JSON.parse(JSON.stringify(DEFAULT_LLM_PROVIDERS)),
+        plugins:
+          Array.isArray(s.plugins) && s.plugins.length > 0
+            ? s.plugins
+            : JSON.parse(JSON.stringify(DEFAULT_PLUGINS)),
+        workflows:
+          sp.workflows && Object.keys(sp.workflows).length > 0
+            ? sp.workflows
+            : JSON.parse(JSON.stringify(DEFAULT_WORKFLOWS)),
+        spaces: sp.spaces,
+        spaceId: sp.spaceId && sp.spaces[sp.spaceId] ? sp.spaceId : Object.keys(sp.spaces)[0]
       }
+      this.cache = merged
+      this.ensureSpacesKb(merged)
+      return merged
     }
-    const fresh = createInitialState(this.defaultKbBaseDir)
+
+    // First launch: boot into a clean production workspace (no fake demo tasks)
+    const fresh = createCleanState(this.defaultKbBaseDir)
     this.ensureSpacesKb(fresh)
-    this.save(fresh)
-    return fresh
+    return this.save(fresh)
   }
 
   save(next: WorkbenchState): WorkbenchState {
     this.cache = next
-    mkdirSync(dirname(this.filePath), { recursive: true })
-    const tmp = `${this.filePath}.tmp`
-    writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
-    renameSync(tmp, this.filePath)
+    const settingsPart: SettingsPartition = {
+      activePreset: next.activePreset,
+      policyMatrix: next.policyMatrix,
+      guardrails: next.guardrails,
+      aiEngine: next.aiEngine,
+      llmProviders: next.llmProviders,
+      plugins: next.plugins,
+      activeKbProvider: next.activeKbProvider,
+      agentProfiles: next.agentProfiles
+    }
+    const spacesPart: SpacesPartition = {
+      spaceId: next.spaceId,
+      spaces: next.spaces,
+      workflows: next.workflows
+    }
+    const runtimePart: RuntimePartition = {
+      isDemoData: next.isDemoData,
+      scanner: next.scanner,
+      autopilotRuns: next.autopilotRuns,
+      workItems: next.workItems,
+      approvals: next.approvals,
+      inlineComments: next.inlineComments,
+      releasePlans: next.releasePlans,
+      selectedPoolIds: next.selectedPoolIds,
+      kbHistory: next.kbHistory
+    }
+
+    writeJsonAtomic(this.settingsPath, settingsPart)
+    writeJsonAtomic(this.spacesPath, spacesPart)
+    writeJsonAtomic(this.runtimePath, runtimePart)
+    this.ensureSpacesKb(next)
     return next
   }
 
+  resetClean(preserveEngineSettings = true): WorkbenchState {
+    const prev = this.cache || this.load()
+    const clean = createCleanState(this.defaultKbBaseDir)
+    if (preserveEngineSettings) {
+      clean.aiEngine = prev.aiEngine
+      clean.llmProviders = prev.llmProviders
+      clean.agentProfiles = prev.agentProfiles
+      clean.plugins = prev.plugins
+    }
+    this.ensureSpacesKb(clean)
+    return this.save(clean)
+  }
+
+  loadDemo(preserveEngineSettings = true): WorkbenchState {
+    const prev = this.cache || this.load()
+    const demo = createInitialState(this.defaultKbBaseDir)
+    if (preserveEngineSettings) {
+      demo.aiEngine = prev.aiEngine
+      demo.llmProviders = prev.llmProviders
+      demo.agentProfiles = prev.agentProfiles
+    }
+    this.ensureSpacesKb(demo)
+    return this.save(demo)
+  }
+
   reset(): WorkbenchState {
-    const fresh = createInitialState(this.defaultKbBaseDir)
-    this.ensureSpacesKb(fresh)
-    return this.save(fresh)
+    return this.resetClean(true)
+  }
+
+  getStorageSummary(): StorageSummary {
+    const fileNames = ['settings.json', 'spaces.json', 'runtime.json']
+    const files = fileNames.map((name) => {
+      const full = join(this.dataDir, name)
+      if (!existsSync(full)) return { name, bytes: 0, exists: false }
+      return { name, bytes: statSync(full).size, exists: true }
+    })
+    let runDirCount = 0
+    if (existsSync(this.runsDir)) {
+      runDirCount = readdirSync(this.runsDir).length
+    }
+    return {
+      dataDir: this.dataDir,
+      runsDir: this.runsDir,
+      files,
+      runDirCount
+    }
   }
 
   private ensureSpacesKb(state: WorkbenchState): void {

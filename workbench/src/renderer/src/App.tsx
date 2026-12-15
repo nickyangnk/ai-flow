@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { createInitialState, PRESET_MATRICES } from '@shared/seed'
+import { createCleanState, PRESET_MATRICES } from '@shared/seed'
 import type {
   AgentDetectionResult,
   AgentOutputEvent,
+  AiEngineConfig,
   AutonomyPreset,
   CliAgentProfile,
   DeployExecutionResult,
   GuardrailsConfig,
+  LlmApiProvider,
   PolicyMode,
   PolicyRowKey,
   ReleasePlan,
+  RepoConfig,
+  StorageSummary,
+  TeamSpace,
   WorkbenchState,
   WorkflowNode,
   WorkItem,
@@ -20,9 +25,10 @@ import { BoardView, TraceView } from './components/BoardAndTraceView'
 import { InboxView } from './components/InboxView'
 import { PluginsView } from './components/PluginsView'
 import { ReleaseView } from './components/ReleaseView'
+import { SettingsView } from './components/SettingsView'
 import { StudioView } from './components/StudioView'
 
-type MainView = 'autopilot' | 'inbox' | 'board' | 'release' | 'studio' | 'plugins' | 'trace'
+type MainView = 'autopilot' | 'inbox' | 'board' | 'release' | 'studio' | 'plugins' | 'settings' | 'trace'
 
 interface ToastState {
   id: number
@@ -43,8 +49,9 @@ function sanitizeBranchDir(branch: string): string {
 const hasApi = (): boolean => typeof window !== 'undefined' && Boolean(window.orcaFlow)
 
 export function App(): React.JSX.Element {
-  const [state, setState] = useState<WorkbenchState>(() => createInitialState())
+  const [state, setState] = useState<WorkbenchState>(() => createCleanState())
   const [loaded, setLoaded] = useState(false)
+  const [storageSummary, setStorageSummary] = useState<StorageSummary | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('orcaflow-theme') : null
     return saved === 'light' ? 'light' : 'dark'
@@ -53,10 +60,10 @@ export function App(): React.JSX.Element {
   // Navigation state
   const [view, setView] = useState<MainView>('autopilot')
   const [prevView, setPrevView] = useState<Exclude<MainView, 'trace'>>('board')
-  const [traceItemId, setTraceItemId] = useState<string>('TASK-198')
+  const [traceItemId, setTraceItemId] = useState<string>('')
   const [traceInitTab, setTraceInitTab] = useState<string>('overview')
-  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>('APP-1')
-  const [selectedReleaseId, setSelectedReleaseId] = useState<string>('REL-2026.12.12')
+  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(null)
+  const [selectedReleaseId, setSelectedReleaseId] = useState<string>('')
   const [selectedWorkflowKey, setSelectedWorkflowKey] = useState<string>('default-rd')
   const [studioTab, setStudioTab] = useState<'workflow' | 'policy'>('workflow')
   const [pluginInitCat, setPluginInitCat] = useState<string>('all')
@@ -1315,6 +1322,184 @@ export function App(): React.JSX.Element {
     showToast('插件配置已持久化保存', 'success')
   }
 
+  // Settings & Space Management (M1)
+  const refreshStorageSummary = useCallback(async () => {
+    if (!hasApi()) return
+    const info = await window.orcaFlow.state.storageInfo()
+    setStorageSummary(info)
+  }, [])
+
+  const handleUpdateAiEngine = (patch: Partial<AiEngineConfig>): void => {
+    updateState((prev) => ({
+      ...prev,
+      aiEngine: { ...prev.aiEngine, ...patch }
+    }))
+    showToast('AI 执行引擎设置已保存', 'success')
+  }
+
+  const handleSaveLlmProvider = (provider: LlmApiProvider): void => {
+    updateState((prev) => {
+      const exists = prev.llmProviders.some((p) => p.id === provider.id)
+      return {
+        ...prev,
+        llmProviders: exists
+          ? prev.llmProviders.map((p) => (p.id === provider.id ? provider : p))
+          : [...prev.llmProviders, provider]
+      }
+    })
+    showToast(`已保存 LLM API 配置：${provider.name}`, 'success')
+  }
+
+  const handleDeleteLlmProvider = (id: string): void => {
+    updateState((prev) => ({
+      ...prev,
+      llmProviders: prev.llmProviders.filter((p) => p.id !== id)
+    }))
+    showToast('已删除 LLM API 配置', 'warn')
+  }
+
+  const handleDeleteCustomAgent = (id: string): void => {
+    const next = state.agentProfiles.filter((a) => a.id !== id)
+    updateState((prev) => ({ ...prev, agentProfiles: next }))
+    void handleDetectAgents(next)
+    showToast('已移除自定义 CLI Agent', 'warn')
+  }
+
+  const handleCreateSpace = (space: TeamSpace): void => {
+    updateState((prev) => ({
+      ...prev,
+      spaceId: space.id,
+      spaces: { ...prev.spaces, [space.id]: space }
+    }))
+    showToast(`已创建并切换至团队空间：${space.name}`, 'success')
+  }
+
+  const handleUpdateSpace = (spaceId: string, patch: Partial<TeamSpace>): void => {
+    updateState((prev) => {
+      const target = prev.spaces[spaceId]
+      if (!target) return prev
+      return {
+        ...prev,
+        spaces: { ...prev.spaces, [spaceId]: { ...target, ...patch } }
+      }
+    })
+  }
+
+  const handleDeleteSpace = (spaceId: string): void => {
+    updateState((prev) => {
+      const keys = Object.keys(prev.spaces).filter((k) => k !== spaceId)
+      if (keys.length === 0) return prev
+      const nextSpaces = { ...prev.spaces }
+      delete nextSpaces[spaceId]
+      return {
+        ...prev,
+        spaceId: prev.spaceId === spaceId ? keys[0] : prev.spaceId,
+        spaces: nextSpaces
+      }
+    })
+    showToast('已删除团队空间', 'warn')
+  }
+
+  const handlePickKbDirForSpace = async (spaceId: string): Promise<void> => {
+    if (!hasApi()) return
+    const picked = await window.orcaFlow.dialog.pickDirectory()
+    if (!picked) return
+    handleUpdateSpace(spaceId, { kbPath: picked })
+    showToast(`已切换 .kb/ 目录至 ${picked}`, 'success')
+  }
+
+  const handleAddLocalRepoToSpace = async (spaceId: string): Promise<void> => {
+    if (!hasApi()) return
+    const picked = await window.orcaFlow.dialog.pickDirectory()
+    if (!picked) return
+    const verify = await window.orcaFlow.git.verifyRepo(picked)
+    if (!verify.ok) {
+      showToast(`所选目录不是有效的 Git 仓库：${verify.error || picked}`, 'warn')
+      return
+    }
+    const repoName = picked.split(/[\\/]/).filter(Boolean).pop() || 'repo'
+    updateState((prev) => {
+      const sp = prev.spaces[spaceId]
+      if (!sp) return prev
+      const exists = sp.repos.some((r) => r.name === repoName)
+      const newRepo: RepoConfig = {
+        name: repoName,
+        localPath: picked,
+        remoteType: verify.remoteType || 'other',
+        remoteUrl: verify.remoteUrl || '',
+        defaultBranch: verify.branch || 'main',
+        testCommand: '',
+        highRisk: false
+      }
+      return {
+        ...prev,
+        spaces: {
+          ...prev.spaces,
+          [spaceId]: {
+            ...sp,
+            repos: exists ? sp.repos.map((r) => (r.name === repoName ? newRepo : r)) : [...sp.repos, newRepo]
+          }
+        }
+      }
+    })
+    showToast(`已绑定仓库 ${repoName}（分支 ${verify.branch}）`, 'success')
+  }
+
+  const handleUpdateRepoInSpace = (spaceId: string, repoName: string, patch: Partial<RepoConfig>): void => {
+    updateState((prev) => {
+      const sp = prev.spaces[spaceId]
+      if (!sp) return prev
+      return {
+        ...prev,
+        spaces: {
+          ...prev.spaces,
+          [spaceId]: {
+            ...sp,
+            repos: sp.repos.map((r) => (r.name === repoName ? { ...r, ...patch } : r))
+          }
+        }
+      }
+    })
+  }
+
+  const handleRemoveRepoFromSpace = (spaceId: string, repoName: string): void => {
+    updateState((prev) => {
+      const sp = prev.spaces[spaceId]
+      if (!sp) return prev
+      return {
+        ...prev,
+        spaces: {
+          ...prev.spaces,
+          [spaceId]: {
+            ...sp,
+            repos: sp.repos.filter((r) => r.name !== repoName)
+          }
+        }
+      }
+    })
+    showToast(`已从空间移除仓库 ${repoName}`, 'warn')
+  }
+
+  const handleResetCleanWorkspace = async (): Promise<void> => {
+    if (!hasApi()) return
+    const next = await window.orcaFlow.state.resetClean()
+    setState(next)
+    setSelectedApprovalId(null)
+    setSelectedReleaseId('')
+    void refreshStorageSummary()
+    showToast('已切换为干净正式工作区（已保留你的 AI 引擎与 API 配置）', 'success')
+  }
+
+  const handleLoadDemoWorkspace = async (): Promise<void> => {
+    if (!hasApi()) return
+    const next = await window.orcaFlow.state.loadDemo()
+    setState(next)
+    setSelectedApprovalId(next.approvals[0]?.id || null)
+    setSelectedReleaseId(next.releasePlans[0]?.id || '')
+    void refreshStorageSummary()
+    showToast('已导入示例演示数据（可随时在设置中清空）', 'info')
+  }
+
   const navItems: Array<{ k: Exclude<MainView, 'trace'>; label: string; badge?: number; badgeCls?: string }> = [
     {
       k: 'autopilot',
@@ -1336,7 +1521,8 @@ export function App(): React.JSX.Element {
       badgeCls: 'tint-warning'
     },
     { k: 'studio', label: '流程与策略' },
-    { k: 'plugins', label: '集成与插件' }
+    { k: 'plugins', label: '集成与插件' },
+    { k: 'settings', label: '系统设置' }
   ]
 
   const prodLockPlan = state.releasePlans.find((p) => p.id === prodLockPlanId)
@@ -1481,17 +1667,43 @@ export function App(): React.JSX.Element {
                 浏览本地 .kb/ 文件 →
               </button>
             </div>
-            <div className="text-[11px] text-[var(--muted-foreground)] px-1 flex justify-between">
-              <span>本机 CLI Agents</span>
-              <span className="mono text-[var(--success)]">
-                {detectedAgents.filter((a) => a.installed).length}/{state.agentProfiles.length} 可用
+            <button
+              onClick={() => setView('settings')}
+              className="w-full text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1 flex justify-between cursor-pointer"
+              title="点击配置 AI 执行引擎（API / 本地 CLI）"
+            >
+              <span>AI 引擎</span>
+              <span className="mono text-[var(--primary)]">
+                {state.aiEngine.defaultMode === 'api' ? 'LLM API' : 'CLI Agent'} ·{' '}
+                {detectedAgents.filter((a) => a.installed).length}/{state.agentProfiles.length}
               </span>
-            </div>
+            </button>
           </div>
         </aside>
 
         {/* Active View Content */}
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {!state.isDemoData && curSpace.repos.length === 0 && view !== 'settings' && (
+            <div className="px-6 py-2.5 border-b border-[var(--border)] tint-primary flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+              <span>
+                当前为干净正式工作区（尚未绑定本地 Git 仓库）。请先前往「系统设置」配置 AI 执行引擎（API / 本地 CLI）并绑定阿里云效 Codeup 或自建 GitLab 目录。
+              </span>
+              <div className="flex items-center gap-2 shrink-0 select-none">
+                <button
+                  onClick={() => setView('settings')}
+                  className="px-3 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
+                >
+                  前往设置 →
+                </button>
+                <button
+                  onClick={() => void handleLoadDemoWorkspace()}
+                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer"
+                >
+                  导入示例数据
+                </button>
+              </div>
+            </div>
+          )}
           {view === 'autopilot' && (
             <AutopilotView
               state={state}
@@ -1694,6 +1906,46 @@ export function App(): React.JSX.Element {
                 showToast(`已切换当前知识库同步插件为：${target.name}`, 'success')
               }}
               onOpenPluginConfig={openPluginConfig}
+            />
+          )}
+
+          {view === 'settings' && (
+            <SettingsView
+              state={state}
+              detectedAgents={detectedAgents}
+              detectingAgents={detectingAgents}
+              storageSummary={storageSummary}
+              onRefreshStorage={() => void refreshStorageSummary()}
+              onOpenLocalDir={(dirPath) => {
+                if (hasApi()) void window.orcaFlow.shell.openPath(dirPath)
+              }}
+              onUpdateAiEngine={handleUpdateAiEngine}
+              onSaveLlmProvider={handleSaveLlmProvider}
+              onDeleteLlmProvider={handleDeleteLlmProvider}
+              onTestLlmProvider={async (provider) => {
+                if (!hasApi()) {
+                  return { ok: false, content: '', latencyMs: 0, error: '需在 Electron 桌面端内测试 API 连通性' }
+                }
+                return window.orcaFlow.llm.testConnection(provider)
+              }}
+              onDetectAgents={() => void handleDetectAgents()}
+              onSmokeTestAgent={async (profile) => {
+                if (!hasApi()) {
+                  return { ok: false, error: '需在 Electron 桌面端内运行冒烟测试' }
+                }
+                return window.orcaFlow.agents.smokeTest(profile)
+              }}
+              onAddCustomAgent={handleAddCustomAgent}
+              onDeleteCustomAgent={handleDeleteCustomAgent}
+              onCreateSpace={handleCreateSpace}
+              onUpdateSpace={handleUpdateSpace}
+              onDeleteSpace={handleDeleteSpace}
+              onPickKbDirForSpace={(sid) => void handlePickKbDirForSpace(sid)}
+              onAddLocalRepoToSpace={(sid) => void handleAddLocalRepoToSpace(sid)}
+              onUpdateRepoInSpace={handleUpdateRepoInSpace}
+              onRemoveRepoFromSpace={handleRemoveRepoFromSpace}
+              onResetCleanWorkspace={() => void handleResetCleanWorkspace()}
+              onLoadDemoWorkspace={() => void handleLoadDemoWorkspace()}
             />
           )}
         </main>

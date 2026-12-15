@@ -2,6 +2,7 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type {
   CliAgentProfile,
   GuardrailsConfig,
+  LlmApiProvider,
   WorkbenchState,
   WorkflowDefinition
 } from '../shared/types'
@@ -9,11 +10,13 @@ import {
   detectCliAgents,
   getActiveRunIds,
   runWorktreeCommand,
+  smokeTestCliAgent,
   startCliAgentRun,
   stopCliAgentRun
 } from './services/agent-runner'
 import type { LocalStateStore } from './services/db-store'
 import { executeDeployAdapter } from './services/deploy-service'
+import { testLlmConnection } from './services/llm-client'
 import {
   createGitReleaseTag,
   createGitWorktree,
@@ -31,10 +34,13 @@ import {
 } from './services/kb-service'
 
 export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () => BrowserWindow | null): void {
-  // State persistence
+  // State persistence (Plan A split-JSON store)
   ipcMain.handle('state:load', () => store.load())
   ipcMain.handle('state:save', (_e, next: WorkbenchState) => store.save(next))
-  ipcMain.handle('state:reset', () => store.reset())
+  ipcMain.handle('state:reset', () => store.resetClean(true))
+  ipcMain.handle('state:resetClean', () => store.resetClean(true))
+  ipcMain.handle('state:loadDemo', () => store.loadDemo(true))
+  ipcMain.handle('state:storageInfo', () => store.getStorageSummary())
 
   // Native folder picker for binding real local Git repos or KB dirs
   ipcMain.handle('dialog:pickDirectory', async () => {
@@ -52,6 +58,14 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
   // Local CLI Agent detection & execution
   ipcMain.handle('agents:detect', async (_e, profiles: CliAgentProfile[]) => {
     return detectCliAgents(profiles)
+  })
+  ipcMain.handle('agents:smokeTest', async (_e, profile: CliAgentProfile) => {
+    return smokeTestCliAgent(profile)
+  })
+
+  // LLM API Provider real connectivity test
+  ipcMain.handle('llm:testConnection', async (_e, provider: LlmApiProvider) => {
+    return testLlmConnection(provider)
   })
 
   ipcMain.handle('agents:active', () => getActiveRunIds())

@@ -100,7 +100,9 @@ export function ReleaseView(props: ReleaseViewProps): React.JSX.Element {
             </tbody>
           </table>
         ) : (
-          <div className="p-8 text-center text-[var(--muted-foreground)]">🎉 预上线池已全部发布完毕。</div>
+          <div className="p-8 text-center text-[var(--muted-foreground)]">
+            当前预上线池为空。工作项通过 Staging 验证后会自动汇集至此，支持合并批次发布或单任务直发。
+          </div>
         )}
       </div>
 

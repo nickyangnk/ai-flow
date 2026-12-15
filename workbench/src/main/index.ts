@@ -11,6 +11,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 1120,
     minHeight: 720,
+    show: false,
     title: 'OrcaFlow — AI 时代产品研发工作台',
     backgroundColor: '#0d1117',
     webPreferences: {
@@ -21,26 +22,49 @@ function createWindow(): void {
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  const revealWindow = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (!mainWindow.isVisible()) {
+      mainWindow.show()
+    }
+    mainWindow.focus()
   }
+
+  mainWindow.once('ready-to-show', revealWindow)
+  mainWindow.webContents.once('did-finish-load', revealWindow)
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.error(`[OrcaFlow] Failed to load ${url}: ${code} ${desc}`)
+    revealWindow()
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+
+  // Fallback in case Windows STARTUPINFO hid the initial show
+  setTimeout(revealWindow, 1500)
 
   mainWindow.on('closed', () => {
     mainWindow = null
   })
 }
 
-app.whenReady().then(() => {
-  const store = new LocalStateStore(app.getPath('userData'))
-  registerIpcHandlers(store, () => mainWindow)
-  createWindow()
+app
+  .whenReady()
+  .then(() => {
+    const store = new LocalStateStore(app.getPath('userData'))
+    registerIpcHandlers(store, () => mainWindow)
+    createWindow()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
-})
+  .catch((err) => {
+    console.error('[OrcaFlow] Startup error:', err)
+  })
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

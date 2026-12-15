@@ -271,7 +271,23 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
   const [tab, setTab] = useState(props.initialTab || 'overview')
   const [shellCmd, setShellCmd] = useState('')
   const [selectedAgentId, setSelectedAgentId] = useState(state.agentProfiles[0]?.id || 'claude-code')
-  const [agentPrompt, setAgentPrompt] = useState(`请阅读需求与方案并完成 ${it.id}（${it.title}）的代码实现与单元测试`)
+  const [agentPrompt, setAgentPrompt] = useState(
+    it ? `请阅读需求与方案并完成 ${it.id}（${it.title}）的代码实现与单元测试` : ''
+  )
+
+  if (!it) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 text-xs text-[var(--muted-foreground)] space-y-3">
+        <div>当前工作区暂无工作项</div>
+        <button
+          onClick={props.onBack}
+          className="px-3 py-1.5 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
+        >
+          ← 返回{props.backLabel}
+        </button>
+      </div>
+    )
+  }
 
   const app = state.approvals.find((a) => a.itemId === it.id)
   const isEsc = app?.gateKind === 'escalated' || it.retryCount >= state.guardrails.maxAutoRetries

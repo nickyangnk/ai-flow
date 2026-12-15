@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import type { DiffFile, DiffLine } from '../../shared/types'
+import type { DiffFile, DiffLine, RepoRemoteType } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
 
@@ -14,9 +14,19 @@ async function runGit(cwd: string, args: string[]): Promise<{ stdout: string; st
   })
 }
 
+export function inferRemoteType(remoteUrl: string): RepoRemoteType {
+  const low = remoteUrl.toLowerCase()
+  if (low.includes('codeup.aliyun.com') || low.includes('aliyun')) return 'codeup'
+  if (low.includes('gitlab')) return 'gitlab'
+  if (low.includes('github.com')) return 'github'
+  return 'other'
+}
+
 export async function verifyGitRepo(repoPath: string): Promise<{
   ok: boolean
   branch?: string
+  remoteUrl?: string
+  remoteType?: RepoRemoteType
   error?: string
 }> {
   if (!repoPath || !existsSync(repoPath)) {
@@ -24,7 +34,19 @@ export async function verifyGitRepo(repoPath: string): Promise<{
   }
   try {
     const { stdout } = await runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
-    return { ok: true, branch: stdout.trim() }
+    let remoteUrl = ''
+    try {
+      const rem = await runGit(repoPath, ['remote', 'get-url', 'origin'])
+      remoteUrl = rem.stdout.trim()
+    } catch {
+      // repo without origin remote is still valid
+    }
+    return {
+      ok: true,
+      branch: stdout.trim(),
+      remoteUrl,
+      remoteType: inferRemoteType(remoteUrl)
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '不是有效的 Git 仓库' }
   }

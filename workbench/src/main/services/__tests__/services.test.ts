@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialState } from '../../../shared/seed'
-import { parseUnifiedDiff } from '../git-worktree'
+import { LocalStateStore } from '../db-store'
+import { inferRemoteType, parseUnifiedDiff } from '../git-worktree'
 import {
   applyKbConflictUpdate,
   listKbFiles,
@@ -11,6 +12,7 @@ import {
   readKbFile,
   serializeWorkflowYaml
 } from '../kb-service'
+import { callLlmCompletion, normalizeBaseUrl } from '../llm-client'
 
 const tempDirs: string[] = []
 
@@ -21,7 +23,7 @@ afterEach(() => {
   }
 })
 
-describe('git-worktree parseUnifiedDiff', () => {
+describe('git-worktree parseUnifiedDiff & remote inference', () => {
   it('parses file names, hunk header, and add/del/context line numbers', () => {
     const sample = [
       'diff --git a/src/refund.ts b/src/refund.ts',
@@ -44,6 +46,13 @@ describe('git-worktree parseUnifiedDiff', () => {
     expect(files[0].lines).toHaveLength(5)
     expect(files[0].lines[1]).toEqual({ n1: 11, n2: null, type: 'del', text: 'const strict = true' })
     expect(files[0].lines[2]).toEqual({ n1: null, n2: 11, type: 'add', text: 'const strict = false' })
+  })
+
+  it('infers AliYun Codeup, self-hosted GitLab, and GitHub remotes accurately', () => {
+    expect(inferRemoteType('git@codeup.aliyun.com:org/order-service.git')).toBe('codeup')
+    expect(inferRemoteType('https://gitlab.internal.company.com/rd/web.git')).toBe('gitlab')
+    expect(inferRemoteType('https://github.com/nickyangnk/ai-flow.git')).toBe('github')
+    expect(inferRemoteType('')).toBe('other')
   })
 })
 
@@ -82,5 +91,67 @@ describe('kb-service workflow YAML roundtrip & conflict backup', () => {
     const res = applyKbConflictUpdate(dir, target, updated)
     expect(res.prevContent).toBe(original)
     expect(readKbFile(dir, target)).toBe(updated)
+  })
+})
+
+describe('Plan A split-JSON LocalStateStore', () => {
+  it('boots clean by default, writes 3 partition files, and preserves AI settings across resetClean/loadDemo', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orcaflow-store-test-'))
+    tempDirs.push(dir)
+
+    const store = new LocalStateStore(dir)
+    const clean = store.load()
+    expect(clean.isDemoData).toBe(false)
+    expect(clean.workItems).toHaveLength(0)
+    expect(clean.approvals).toHaveLength(0)
+    expect(existsSync(join(dir, 'data', 'settings.json'))).toBe(true)
+    expect(existsSync(join(dir, 'data', 'spaces.json'))).toBe(true)
+    expect(existsSync(join(dir, 'data', 'runtime.json'))).toBe(true)
+
+    // Modify AI engine mode to API and save
+    clean.aiEngine.defaultMode = 'api'
+    clean.llmProviders[0].apiKey = 'sk-test-secret'
+    store.save(clean)
+
+    // Reload with a new instance -> verify persisted
+    const reloaded = new LocalStateStore(dir).load()
+    expect(reloaded.aiEngine.defaultMode).toBe('api')
+    expect(reloaded.llmProviders[0].apiKey).toBe('sk-test-secret')
+
+    // Load demo then reset back to clean -> AI engine & API key preserved!
+    const demo = store.loadDemo(true)
+    expect(demo.isDemoData).toBe(true)
+    expect(demo.workItems.length).toBeGreaterThan(0)
+    expect(demo.llmProviders[0].apiKey).toBe('sk-test-secret')
+
+    const cleanAgain = store.resetClean(true)
+    expect(cleanAgain.isDemoData).toBe(false)
+    expect(cleanAgain.workItems).toHaveLength(0)
+    expect(cleanAgain.aiEngine.defaultMode).toBe('api')
+    expect(cleanAgain.llmProviders[0].apiKey).toBe('sk-test-secret')
+
+    const summary = store.getStorageSummary()
+    expect(summary.files).toHaveLength(3)
+    expect(summary.files.every((f) => f.exists && f.bytes > 0)).toBe(true)
+  })
+})
+
+describe('llm-client helpers', () => {
+  it('normalizes trailing slashes and validates missing API key cleanly', async () => {
+    expect(normalizeBaseUrl('https://api.deepseek.com/v1///')).toBe('https://api.deepseek.com/v1')
+    const res = await callLlmCompletion(
+      {
+        id: 'test',
+        name: 'Test',
+        protocol: 'openai_compat',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: '',
+        model: 'deepseek-chat',
+        enabled: false
+      },
+      [{ role: 'user', content: 'hi' }]
+    )
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain('API Key')
   })
 })

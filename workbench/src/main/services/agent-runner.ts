@@ -148,6 +148,26 @@ export function getActiveRunIds(): string[] {
   return [...activeRuns.keys()]
 }
 
+export async function smokeTestCliAgent(profile: CliAgentProfile): Promise<{
+  ok: boolean
+  resolvedPath?: string
+  version?: string
+  error?: string
+}> {
+  const [res] = await detectCliAgents([profile])
+  if (!res || !res.installed) {
+    return {
+      ok: false,
+      error: `在系统 PATH 中未找到命令 "${profile.command}"，请确认已全局安装并重启工作台`
+    }
+  }
+  return {
+    ok: true,
+    resolvedPath: res.resolvedPath,
+    version: res.version || 'installed'
+  }
+}
+
 export async function runWorktreeCommand(
   cwd: string,
   command: string

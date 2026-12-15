@@ -7,6 +7,9 @@ import type {
   DeployExecutionResult,
   DiffFile,
   GuardrailsConfig,
+  LlmApiProvider,
+  RepoRemoteType,
+  StorageSummary,
   WorkbenchState,
   WorkflowDefinition,
   WorkflowNode
@@ -16,7 +19,10 @@ const orcaFlowApi = {
   state: {
     load: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:load'),
     save: (next: WorkbenchState): Promise<WorkbenchState> => ipcRenderer.invoke('state:save', next),
-    reset: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:reset')
+    reset: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:reset'),
+    resetClean: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:resetClean'),
+    loadDemo: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:loadDemo'),
+    storageInfo: (): Promise<StorageSummary> => ipcRenderer.invoke('state:storageInfo')
   },
   dialog: {
     pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory')
@@ -24,9 +30,19 @@ const orcaFlowApi = {
   shell: {
     openPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', targetPath)
   },
+  llm: {
+    testConnection: (
+      provider: LlmApiProvider
+    ): Promise<{ ok: boolean; content: string; latencyMs: number; error?: string }> =>
+      ipcRenderer.invoke('llm:testConnection', provider)
+  },
   agents: {
     detect: (profiles: CliAgentProfile[]): Promise<AgentDetectionResult[]> =>
       ipcRenderer.invoke('agents:detect', profiles),
+    smokeTest: (
+      profile: CliAgentProfile
+    ): Promise<{ ok: boolean; resolvedPath?: string; version?: string; error?: string }> =>
+      ipcRenderer.invoke('agents:smokeTest', profile),
     active: (): Promise<string[]> => ipcRenderer.invoke('agents:active'),
     start: (params: {
       runId: string
@@ -53,8 +69,15 @@ const orcaFlowApi = {
     }
   },
   git: {
-    verifyRepo: (repoPath: string): Promise<{ ok: boolean; branch?: string; error?: string }> =>
-      ipcRenderer.invoke('git:verifyRepo', repoPath),
+    verifyRepo: (
+      repoPath: string
+    ): Promise<{
+      ok: boolean
+      branch?: string
+      remoteUrl?: string
+      remoteType?: RepoRemoteType
+      error?: string
+    }> => ipcRenderer.invoke('git:verifyRepo', repoPath),
     createWorktree: (params: {
       repoPath: string
       branchName: string

@@ -27,9 +27,15 @@ export type StopType =
 
 export type PolicyMatrix = Record<PolicyRowKey, Record<WorkItemType, PolicyMode>>
 
+export type RepoRemoteType = 'codeup' | 'gitlab' | 'github' | 'other'
+
 export interface RepoConfig {
   name: string
   localPath: string
+  remoteType?: RepoRemoteType
+  remoteUrl?: string
+  defaultBranch?: string
+  testCommand?: string
   highRisk: boolean
 }
 
@@ -39,7 +45,41 @@ export interface TeamSpace {
   kbPath: string
   syncSource: string
   defaultDeploy: string
+  defaultWorkflowId?: string
   repos: RepoConfig[]
+}
+
+export type AiExecutionMode = 'cli' | 'api'
+
+export interface LlmApiProvider {
+  id: string
+  name: string
+  protocol: 'openai_compat' | 'anthropic'
+  baseUrl: string
+  apiKey: string
+  model: string
+  enabled: boolean
+}
+
+export interface AiEngineConfig {
+  defaultMode: AiExecutionMode
+  defaultCliId: string
+  defaultApiProviderId: string
+  analysisMode: AiExecutionMode
+  analysisCliId: string
+  analysisApiProviderId: string
+  reviewerMode: AiExecutionMode
+  reviewerCliId: string
+  reviewerApiProviderId: string
+  maxConcurrentWorkers: number
+  nodeTimeoutMin: number
+}
+
+export interface StorageSummary {
+  dataDir: string
+  runsDir: string
+  files: Array<{ name: string; bytes: number; exists: boolean }>
+  runDirCount: number
 }
 
 export interface DiffLine {
@@ -250,11 +290,14 @@ export interface KbHistoryRecord {
 }
 
 export interface WorkbenchState {
+  isDemoData?: boolean
   spaceId: string
   spaces: Record<string, TeamSpace>
   activePreset: AutonomyPreset
   policyMatrix: PolicyMatrix
   guardrails: GuardrailsConfig
+  aiEngine: AiEngineConfig
+  llmProviders: LlmApiProvider[]
   scanner: {
     enabled: boolean
     intervalSec: number
