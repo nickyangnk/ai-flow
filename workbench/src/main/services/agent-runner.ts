@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   AgentDetectionResult,
@@ -22,40 +24,110 @@ function nowLabel(): string {
   return d.toTimeString().slice(0, 8)
 }
 
+/**
+ * Resolves user-supplied executable path cleanly:
+ * - If user points to `...\DeepSeek Harness.exe` or its install directory,
+ *   automatically resolves the official bundled `resources\runtime\cli\bin\dsh.cmd`.
+ */
+export function resolveCliCommandPath(rawCommand: string): string {
+  const trimmed = rawCommand.trim().replace(/^"(.*)"$/, '$1')
+  if (!trimmed) return trimmed
+
+  const lower = trimmed.toLowerCase()
+  if (lower.endsWith('deepseek harness.exe')) {
+    const candidate = join(dirname(trimmed), 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd')
+    if (existsSync(candidate)) return candidate
+  }
+
+  const dirCandidate = join(trimmed, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd')
+  if (existsSync(dirCandidate)) return dirCandidate
+
+  return trimmed
+}
+
+function quoteIfNeeded(cmd: string): string {
+  return /\s/.test(cmd) && !cmd.startsWith('"') ? `"${cmd}"` : cmd
+}
+
 export async function detectCliAgents(profiles: CliAgentProfile[]): Promise<AgentDetectionResult[]> {
   const isWin = process.platform === 'win32'
   const locator = isWin ? 'where.exe' : 'which'
 
   const results = await Promise.all(
     profiles.map(async (p): Promise<AgentDetectionResult> => {
-      try {
-        const { stdout } = await execFileAsync(locator, [p.command], { timeout: 4000 })
-        const resolvedPath = stdout
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .find(Boolean)
-        if (!resolvedPath) {
-          return { id: p.id, name: p.name, command: p.command, installed: false }
+      const normalizedCmd = resolveCliCommandPath(p.command)
+      let resolvedPath: string | undefined
+
+      if (isAbsolute(normalizedCmd) || normalizedCmd.includes('\\') || normalizedCmd.includes('/')) {
+        if (existsSync(normalizedCmd)) {
+          resolvedPath = normalizedCmd
         }
-        let version = 'installed'
+      } else {
         try {
-          const verRes = await execFileAsync(p.command, ['--version'], {
-            timeout: 4000,
-            shell: isWin
-          })
-          const firstLine = (verRes.stdout || verRes.stderr || '').split(/\r?\n/).find(Boolean)
-          if (firstLine) version = firstLine.trim().slice(0, 60)
+          const { stdout } = await execFileAsync(locator, [normalizedCmd], { timeout: 4000 })
+          resolvedPath = stdout
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .find(Boolean)
         } catch {
-          // Some CLIs don't support --version cleanly
+          resolvedPath = undefined
         }
-        return { id: p.id, name: p.name, command: p.command, installed: true, resolvedPath, version }
-      } catch {
+      }
+
+      if (!resolvedPath) {
         return { id: p.id, name: p.name, command: p.command, installed: false }
       }
+
+      let version = 'installed'
+      try {
+        const verRes = isWin && resolvedPath.toLowerCase().endsWith('.cmd')
+          ? await execFileAsync('cmd.exe', ['/d', '/s', '/c', `${quoteIfNeeded(resolvedPath)} --version`], {
+              timeout: 12000,
+              windowsHide: true
+            })
+          : await execFileAsync(resolvedPath, ['--version'], {
+              timeout: 6000,
+              shell: isWin,
+              windowsHide: true
+            })
+        const firstLine = (verRes.stdout || verRes.stderr || '').split(/\r?\n/).find(Boolean)
+        if (firstLine) version = firstLine.trim().slice(0, 60)
+      } catch {
+        // Some CLIs don't support --version cleanly
+      }
+      return { id: p.id, name: p.name, command: p.command, installed: true, resolvedPath, version }
     })
   )
 
   return results
+}
+
+export function buildCliArgs(
+  profile: CliAgentProfile,
+  prompt: string,
+  extraDirs?: string[]
+): string[] {
+  const baseArgs: string[] = []
+  if (profile.extraDirsFlag && extraDirs && extraDirs.length > 0) {
+    const uniqueDirs = [...new Set(extraDirs.filter((d) => d && existsSync(d)))]
+    for (const dir of uniqueDirs) {
+      baseArgs.push(profile.extraDirsFlag, dir)
+    }
+  }
+
+  const mapped = profile.argsTemplate.map((arg) =>
+    profile.stdinPrompt ? arg : arg.replace(/\{prompt\}/g, prompt)
+  )
+
+  // Insert extraDirs flags right before trailing '-' or '{prompt}' placeholder if present
+  if (baseArgs.length > 0) {
+    const dashIdx = mapped.lastIndexOf('-')
+    if (dashIdx >= 0) {
+      return [...mapped.slice(0, dashIdx), ...baseArgs, ...mapped.slice(dashIdx)]
+    }
+    return [...mapped, ...baseArgs]
+  }
+  return mapped
 }
 
 export function startCliAgentRun(params: {
@@ -64,34 +136,54 @@ export function startCliAgentRun(params: {
   profile: CliAgentProfile
   cwd: string
   prompt: string
+  extraDirs?: string[]
+  extraEnv?: Record<string, string>
   onOutput: (evt: AgentOutputEvent) => void
   onExit: (evt: AgentExitEvent) => void
 }): { ok: boolean; error?: string } {
-  const { runId, itemId, profile, cwd, prompt, onOutput, onExit } = params
+  const { runId, itemId, profile, cwd, prompt, extraDirs, extraEnv, onOutput, onExit } = params
   if (activeRuns.has(runId)) {
     return { ok: false, error: `Run ${runId} is already active` }
   }
 
-  const args = profile.argsTemplate.map((arg) => arg.replace(/\{prompt\}/g, prompt))
+  const cmdPath = resolveCliCommandPath(profile.command)
+  const args = buildCliArgs(profile, prompt, extraDirs)
   const isWin = process.platform === 'win32'
+  const mergedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...(extraEnv || {}),
+    ...(profile.env || {})
+  }
 
   onOutput({
     runId,
     itemId,
     stream: 'system',
-    text: `[${nowLabel()}] Launching ${profile.name} (${profile.command}) in ${cwd}\n`,
+    text: `[${nowLabel()}] Launching ${profile.name} (${cmdPath}) in ${cwd}\n`,
     timestamp: nowLabel()
   })
 
   try {
-    const child = spawn(profile.command, args, {
-      cwd,
-      shell: isWin,
-      windowsHide: true,
-      env: { ...process.env }
-    })
+    const isWinCmd = isWin && cmdPath.toLowerCase().endsWith('.cmd')
+    const child = isWinCmd
+      ? spawn('cmd.exe', ['/d', '/c', cmdPath, ...args], {
+          cwd,
+          windowsHide: true,
+          env: mergedEnv
+        })
+      : spawn(isWin ? quoteIfNeeded(cmdPath) : cmdPath, args, {
+          cwd,
+          shell: isWin,
+          windowsHide: true,
+          env: mergedEnv
+        })
 
     activeRuns.set(runId, { runId, itemId, child })
+
+    if (profile.stdinPrompt && child.stdin) {
+      child.stdin.write(prompt, 'utf8')
+      child.stdin.end()
+    }
 
     child.stdout?.on('data', (buf: Buffer) => {
       onOutput({ runId, itemId, stream: 'stdout', text: buf.toString('utf8'), timestamp: nowLabel() })
@@ -107,7 +199,7 @@ export function startCliAgentRun(params: {
         runId,
         itemId,
         stream: 'stderr',
-        text: `[${nowLabel()}] Failed to spawn ${profile.command}: ${err.message}\n`,
+        text: `[${nowLabel()}] Failed to spawn ${cmdPath}: ${err.message}\n`,
         timestamp: nowLabel()
       })
       onExit({ runId, itemId, exitCode: -1 })
@@ -148,7 +240,10 @@ export function getActiveRunIds(): string[] {
   return [...activeRuns.keys()]
 }
 
-export async function smokeTestCliAgent(profile: CliAgentProfile): Promise<{
+export async function smokeTestCliAgent(
+  profile: CliAgentProfile,
+  extraEnv?: Record<string, string>
+): Promise<{
   ok: boolean
   resolvedPath?: string
   version?: string
@@ -158,9 +253,26 @@ export async function smokeTestCliAgent(profile: CliAgentProfile): Promise<{
   if (!res || !res.installed) {
     return {
       ok: false,
-      error: `在系统 PATH 中未找到命令 "${profile.command}"，请确认已全局安装并重启工作台`
+      error: `未找到可执行文件 "${profile.command}"，请确认路径正确或已加入系统 PATH`
     }
   }
+
+  // If DeepSeek Harness (dsh), check whether DEEPSEEK_API_KEY is provided via env/profile or give friendly status
+  if (profile.id === 'deepseek-harness' || res.resolvedPath?.toLowerCase().endsWith('dsh.cmd')) {
+    const hasKey = Boolean(
+      profile.env?.DEEPSEEK_API_KEY?.trim() ||
+        extraEnv?.DEEPSEEK_API_KEY?.trim() ||
+        process.env.DEEPSEEK_API_KEY?.trim()
+    )
+    return {
+      ok: true,
+      resolvedPath: res.resolvedPath,
+      version: hasKey
+        ? `${res.version || 'OK'} · 已配置 DEEPSEEK_API_KEY`
+        : `${res.version || 'OK'} · CLI 就绪（若 DeepSeek Harness 客户端未存 Key，可在下方填写 DEEPSEEK_API_KEY）`
+    }
+  }
+
   return {
     ok: true,
     resolvedPath: res.resolvedPath,

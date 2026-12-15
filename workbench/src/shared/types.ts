@@ -254,6 +254,9 @@ export interface CliAgentProfile {
   command: string
   argsTemplate: string[]
   roleHint: string
+  stdinPrompt?: boolean
+  extraDirsFlag?: string
+  env?: Record<string, string>
   isCustom?: boolean
 }
 

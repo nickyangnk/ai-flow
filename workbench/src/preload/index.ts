@@ -25,7 +25,8 @@ const orcaFlowApi = {
     storageInfo: (): Promise<StorageSummary> => ipcRenderer.invoke('state:storageInfo')
   },
   dialog: {
-    pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory')
+    pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory'),
+    pickExecutable: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickExecutable')
   },
   shell: {
     openPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', targetPath)
@@ -50,6 +51,7 @@ const orcaFlowApi = {
       profile: CliAgentProfile
       cwd: string
       prompt: string
+      extraDirs?: string[]
     }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('agents:start', params),
     stop: (runId: string): Promise<boolean> => ipcRenderer.invoke('agents:stop', runId),
     execShell: (

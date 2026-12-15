@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import {
   createCleanState,
   createInitialState,
+  DEFAULT_AGENT_PROFILES,
   DEFAULT_AI_ENGINE_CONFIG,
   DEFAULT_LLM_PROVIDERS,
   DEFAULT_PLUGINS,
@@ -96,11 +97,21 @@ export class LocalStateStore {
 
     if (s && sp && rt && sp.spaces && Object.keys(sp.spaces).length > 0) {
       const base = createCleanState(this.defaultKbBaseDir)
+      const existingProfiles = Array.isArray(s.agentProfiles) ? s.agentProfiles : []
+      const dshDefault = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'deepseek-harness')
+      const mergedProfiles =
+        existingProfiles.length > 0
+          ? dshDefault && !existingProfiles.some((p) => p.id === 'deepseek-harness')
+            ? [dshDefault, ...existingProfiles]
+            : existingProfiles
+          : [...DEFAULT_AGENT_PROFILES]
+
       const merged: WorkbenchState = {
         ...base,
         ...rt,
         ...sp,
         ...s,
+        agentProfiles: mergedProfiles,
         aiEngine: { ...DEFAULT_AI_ENGINE_CONFIG, ...(s.aiEngine || {}) },
         llmProviders:
           Array.isArray(s.llmProviders) && s.llmProviders.length > 0

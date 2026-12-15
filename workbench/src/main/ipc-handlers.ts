@@ -42,7 +42,7 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
   ipcMain.handle('state:loadDemo', () => store.loadDemo(true))
   ipcMain.handle('state:storageInfo', () => store.getStorageSummary())
 
-  // Native folder picker for binding real local Git repos or KB dirs
+  // Native folder & executable file picker
   ipcMain.handle('dialog:pickDirectory', async () => {
     const win = getMainWindow()
     const res = win
@@ -51,16 +51,40 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     return res.canceled ? null : res.filePaths[0] || null
   })
 
+  ipcMain.handle('dialog:pickExecutable', async () => {
+    const win = getMainWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      filters: [
+        { name: 'Executables & Scripts', extensions: ['exe', 'cmd', 'bat', 'ps1', 'sh'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? null : res.filePaths[0] || null
+  })
+
   ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {
     return shell.openPath(targetPath)
   })
+
+  // Helper: auto-forward DEEPSEEK_API_KEY from saved DeepSeek LLM Provider if present
+  const resolveAutoEnv = (): Record<string, string> => {
+    const st = store.load()
+    const dsProvider = st.llmProviders.find(
+      (p) =>
+        p.apiKey.trim() &&
+        (p.baseUrl.toLowerCase().includes('deepseek') || p.model.toLowerCase().includes('deepseek'))
+    )
+    return dsProvider ? { DEEPSEEK_API_KEY: dsProvider.apiKey.trim() } : {}
+  }
 
   // Local CLI Agent detection & execution
   ipcMain.handle('agents:detect', async (_e, profiles: CliAgentProfile[]) => {
     return detectCliAgents(profiles)
   })
   ipcMain.handle('agents:smokeTest', async (_e, profile: CliAgentProfile) => {
-    return smokeTestCliAgent(profile)
+    return smokeTestCliAgent(profile, resolveAutoEnv())
   })
 
   // LLM API Provider real connectivity test
@@ -74,10 +98,18 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     'agents:start',
     (
       _e,
-      params: { runId: string; itemId: string; profile: CliAgentProfile; cwd: string; prompt: string }
+      params: {
+        runId: string
+        itemId: string
+        profile: CliAgentProfile
+        cwd: string
+        prompt: string
+        extraDirs?: string[]
+      }
     ) => {
       return startCliAgentRun({
         ...params,
+        extraEnv: resolveAutoEnv(),
         onOutput: (evt) => {
           getMainWindow()?.webContents.send('agents:output', evt)
         },

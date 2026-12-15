@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createInitialState } from '../../../shared/seed'
+import { createInitialState, DEFAULT_AGENT_PROFILES } from '../../../shared/seed'
+import { buildCliArgs, resolveCliCommandPath } from '../agent-runner'
 import { LocalStateStore } from '../db-store'
 import { inferRemoteType, parseUnifiedDiff } from '../git-worktree'
 import {
@@ -153,5 +154,31 @@ describe('llm-client helpers', () => {
     )
     expect(res.ok).toBe(false)
     expect(res.error).toContain('API Key')
+  })
+})
+
+describe('DeepSeek Harness (dsh) CLI runner helpers', () => {
+  it('builds headless args with --add-dir inserted before trailing stdin dash', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orcaflow-dsh-test-'))
+    tempDirs.push(dir)
+
+    const dsh = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'deepseek-harness')!
+    expect(dsh).toBeDefined()
+    expect(dsh.stdinPrompt).toBe(true)
+
+    const args = buildCliArgs(dsh, 'implement feature', [dir])
+    expect(args).toEqual([
+      '--profile',
+      'headless',
+      '--approval-policy',
+      'never',
+      '--add-dir',
+      dir,
+      '-'
+    ])
+  })
+
+  it('keeps unknown command names untouched when resolving CLI path', () => {
+    expect(resolveCliCommandPath('claude')).toBe('claude')
   })
 })

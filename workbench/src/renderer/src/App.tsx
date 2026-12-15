@@ -489,8 +489,9 @@ export function App(): React.JSX.Element {
     const repoBound = sub?.repoPath || curSpace.repos.find((r) => r.name === sub?.repo)?.localPath
     const cwd = (sub?.worktree && !sub.worktree.startsWith('.worktrees/') ? sub.worktree : repoBound) || curSpace.kbPath
     const runId = `cli-${itemId}-${Date.now()}`
+    const extraDirs = [curSpace.kbPath, repoBound ? `${repoBound}/.git` : ''].filter(Boolean)
 
-    const res = await window.orcaFlow.agents.start({ runId, itemId, profile, cwd, prompt })
+    const res = await window.orcaFlow.agents.start({ runId, itemId, profile, cwd, prompt, extraDirs })
     if (!res.ok) {
       showToast(`启动 ${profile.name} 失败：${res.error || '未知错误'}`, 'warn')
       return
@@ -1936,6 +1937,16 @@ export function App(): React.JSX.Element {
                 return window.orcaFlow.agents.smokeTest(profile)
               }}
               onAddCustomAgent={handleAddCustomAgent}
+              onUpdateCliAgent={(profile) => {
+                const next = state.agentProfiles.map((p) => (p.id === profile.id ? profile : p))
+                updateState((prev) => ({ ...prev, agentProfiles: next }))
+                void handleDetectAgents(next)
+                showToast(`已更新 CLI Agent 配置：${profile.name}`, 'success')
+              }}
+              onPickExecutable={async () => {
+                if (!hasApi()) return null
+                return window.orcaFlow.dialog.pickExecutable()
+              }}
               onDeleteCustomAgent={handleDeleteCustomAgent}
               onCreateSpace={handleCreateSpace}
               onUpdateSpace={handleUpdateSpace}

@@ -48,6 +48,15 @@ export const PRESET_MATRICES: Record<Exclude<AutonomyPreset, 'CUSTOM'>, PolicyMa
 
 export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
   {
+    id: 'deepseek-harness',
+    name: 'DeepSeek Harness (本地 dsh)',
+    command: 'D:\\app\\deepseek\\resources\\runtime\\cli\\bin\\dsh.cmd',
+    argsTemplate: ['--profile', 'headless', '--approval-policy', 'never', '-'],
+    stdinPrompt: true,
+    extraDirsFlag: '--add-dir',
+    roleHint: '本机 DeepSeek Harness Headless Agent（支持 stdin 传参 & Worktree --add-dir）'
+  },
+  {
     id: 'claude-code',
     name: 'Claude Code',
     command: 'claude',
@@ -100,14 +109,14 @@ export const DEFAULT_LLM_PROVIDERS: LlmApiProvider[] = [
 
 export const DEFAULT_AI_ENGINE_CONFIG: AiEngineConfig = {
   defaultMode: 'cli',
-  defaultCliId: 'claude-code',
+  defaultCliId: 'deepseek-harness',
   defaultApiProviderId: 'openai-compat',
-  analysisMode: 'api',
-  analysisCliId: 'claude-code',
+  analysisMode: 'cli',
+  analysisCliId: 'deepseek-harness',
   analysisApiProviderId: 'openai-compat',
-  reviewerMode: 'cli',
+  reviewerMode: 'api',
   reviewerCliId: 'codex',
-  reviewerApiProviderId: 'anthropic-api',
+  reviewerApiProviderId: 'openai-compat',
   maxConcurrentWorkers: 4,
   nodeTimeoutMin: 20
 }

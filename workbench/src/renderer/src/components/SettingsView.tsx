@@ -29,6 +29,8 @@ interface SettingsViewProps {
     profile: CliAgentProfile
   ) => Promise<{ ok: boolean; resolvedPath?: string; version?: string; error?: string }>
   onAddCustomAgent: (profile: CliAgentProfile) => void
+  onUpdateCliAgent: (profile: CliAgentProfile) => void
+  onPickExecutable: () => Promise<string | null>
   onDeleteCustomAgent: (id: string) => void
   onCreateSpace: (space: TeamSpace) => void
   onUpdateSpace: (spaceId: string, patch: Partial<TeamSpace>) => void
@@ -62,11 +64,19 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
     Record<string, { testing?: boolean; ok?: boolean; msg?: string }>
   >({})
 
-  // Custom CLI form
+  // Custom CLI form & inline CLI editor
   const [showAddCli, setShowAddCli] = useState(false)
   const [cliName, setCliName] = useState('')
   const [cliCmd, setCliCmd] = useState('')
   const [cliArgs, setCliArgs] = useState('-p {prompt}')
+  const [editingCliId, setEditingCliId] = useState<string | null>(null)
+  const [cliDraft, setCliDraft] = useState<{
+    command: string
+    argsText: string
+    stdinPrompt: boolean
+    extraDirsFlag: string
+    apiKeyEnv: string
+  } | null>(null)
 
   // New Team Space form
   const [showAddSpace, setShowAddSpace] = useState(false)
@@ -586,18 +596,18 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                 {state.agentProfiles.map((p) => {
                   const det = detectedAgents.find((d) => d.id === p.id)
                   const ct = cliTestResult[p.id]
+                  const isEditingThis = editingCliId === p.id && cliDraft !== null
                   return (
                     <div
                       key={p.id}
-                      className="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1.5"
+                      className={`p-3 rounded-lg bg-[var(--background)] border space-y-2 ${
+                        isEditingThis ? 'border-[var(--primary)]' : 'border-[var(--border)]'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-semibold">{p.name}</span>
-                            <span className="mono text-[11px] text-[var(--muted-foreground)]">
-                              {p.command} {p.argsTemplate.join(' ')}
-                            </span>
                             <span
                               className={`px-1.5 py-0.5 rounded border text-[11px] ${
                                 det?.installed ? 'tint-success' : 'tint-muted'
@@ -605,20 +615,48 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                             >
                               {det?.installed ? `已安装 · ${det.version || 'OK'}` : '未检测到'}
                             </span>
+                            {p.stdinPrompt && (
+                              <span className="px-1.5 py-0.5 rounded border tint-primary text-[10px]">
+                                stdin 传参
+                              </span>
+                            )}
+                            {p.extraDirsFlag && (
+                              <span className="px-1.5 py-0.5 rounded border tint-muted text-[10px] mono">
+                                {p.extraDirsFlag}
+                              </span>
+                            )}
                           </div>
-                          {det?.resolvedPath && (
-                            <div className="mono text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">
-                              {det.resolvedPath}
-                            </div>
-                          )}
+                          <div className="mono text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">
+                            {det?.resolvedPath || p.command} {p.argsTemplate.join(' ')}
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 select-none">
                           <button
                             disabled={ct?.testing}
                             onClick={() => void runCliTest(p)}
-                            className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
+                            className="px-2.5 py-1 rounded border tint-primary cursor-pointer"
                           >
                             {ct?.testing ? '测试中...' : '冒烟测试'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (isEditingThis) {
+                                setEditingCliId(null)
+                                setCliDraft(null)
+                              } else {
+                                setEditingCliId(p.id)
+                                setCliDraft({
+                                  command: p.command,
+                                  argsText: p.argsTemplate.join(' '),
+                                  stdinPrompt: Boolean(p.stdinPrompt),
+                                  extraDirsFlag: p.extraDirsFlag || '',
+                                  apiKeyEnv: p.env?.DEEPSEEK_API_KEY || ''
+                                })
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
+                          >
+                            {isEditingThis ? '收起' : '配置'}
                           </button>
                           {p.isCustom && (
                             <button
@@ -630,6 +668,105 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                           )}
                         </div>
                       </div>
+
+                      {isEditingThis && cliDraft && (
+                        <div className="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2.5 text-[11px]">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[var(--muted-foreground)] shrink-0">程序路径/命令：</span>
+                            <input
+                              value={cliDraft.command}
+                              onChange={(e) => setCliDraft({ ...cliDraft, command: e.target.value })}
+                              className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-1 mono text-[var(--foreground)]"
+                            />
+                            <button
+                              onClick={async () => {
+                                const picked = await props.onPickExecutable()
+                                if (picked) setCliDraft({ ...cliDraft, command: picked })
+                              }}
+                              className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer shrink-0"
+                            >
+                              选择 .exe/.cmd
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[var(--muted-foreground)] shrink-0">参数模板：</span>
+                              <input
+                                value={cliDraft.argsText}
+                                onChange={(e) => setCliDraft({ ...cliDraft, argsText: e.target.value })}
+                                className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-1 mono text-[var(--foreground)]"
+                              />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[var(--muted-foreground)] shrink-0">附加目录参数：</span>
+                              <input
+                                value={cliDraft.extraDirsFlag}
+                                onChange={(e) => setCliDraft({ ...cliDraft, extraDirsFlag: e.target.value })}
+                                placeholder="如 --add-dir"
+                                className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-1 mono text-[var(--foreground)]"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={cliDraft.stdinPrompt}
+                                onChange={(e) => setCliDraft({ ...cliDraft, stdinPrompt: e.target.checked })}
+                                className="accent-[var(--primary)]"
+                              />
+                              <span>通过 stdin 传入长 Prompt（推荐，避免 Windows 命令行引号截断）</span>
+                            </label>
+                          </div>
+                          {p.id === 'deepseek-harness' && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[var(--muted-foreground)] shrink-0">DEEPSEEK_API_KEY（可选，若客户端已配可留空）：</span>
+                              <input
+                                type="password"
+                                value={cliDraft.apiKeyEnv}
+                                onChange={(e) => setCliDraft({ ...cliDraft, apiKeyEnv: e.target.value })}
+                                placeholder="sk-...（也自动复用上方 DeepSeek API Key）"
+                                className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-1 mono text-[var(--foreground)]"
+                              />
+                            </div>
+                          )}
+                          <div className="flex justify-end gap-2 pt-1 select-none">
+                            <button
+                              onClick={() => {
+                                setEditingCliId(null)
+                                setCliDraft(null)
+                              }}
+                              className="px-2.5 py-1 rounded border border-[var(--border)] cursor-pointer"
+                            >
+                              取消
+                            </button>
+                            <button
+                              onClick={() => {
+                                const nextEnv = { ...(p.env || {}) }
+                                if (cliDraft.apiKeyEnv.trim()) {
+                                  nextEnv.DEEPSEEK_API_KEY = cliDraft.apiKeyEnv.trim()
+                                } else {
+                                  delete nextEnv.DEEPSEEK_API_KEY
+                                }
+                                props.onUpdateCliAgent({
+                                  ...p,
+                                  command: cliDraft.command.trim() || p.command,
+                                  argsTemplate: cliDraft.argsText.trim().split(/\s+/).filter(Boolean),
+                                  stdinPrompt: cliDraft.stdinPrompt,
+                                  extraDirsFlag: cliDraft.extraDirsFlag.trim() || undefined,
+                                  env: Object.keys(nextEnv).length > 0 ? nextEnv : undefined
+                                })
+                                setEditingCliId(null)
+                                setCliDraft(null)
+                              }}
+                              className="px-3 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer"
+                            >
+                              保存并重新探测
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {ct?.msg && (
                         <div className={`px-2 py-1 rounded border text-[11px] ${ct.ok ? 'tint-success' : 'tint-error'}`}>
                           {ct.msg}
