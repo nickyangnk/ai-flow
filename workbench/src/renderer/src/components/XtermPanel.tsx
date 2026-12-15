@@ -45,6 +45,13 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
   const [sessionState, setSessionState] = useState<PtySessionState>('exited')
   const [activeLabel, setActiveLabel] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [pasteNotice, setPasteNotice] = useState('')
+  const [dragOver, setDragOver] = useState(false)
+
+  const flashNotice = (msg: string): void => {
+    setPasteNotice(msg)
+    window.setTimeout(() => setPasteNotice((cur) => (cur === msg ? '' : cur)), 3500)
+  }
 
   // Keep target synced when detection finishes and current selection is not runnable
   useEffect(() => {
@@ -82,6 +89,33 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
     fitRef.current = fit
 
     const hasPty = typeof window !== 'undefined' && Boolean(window.orcaFlow?.pty)
+
+    // Intercept Ctrl+V (supports clipboard screenshots + text) and smart Ctrl+C (copy selection vs interrupt)
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true
+      const mod = ev.ctrlKey || ev.metaKey
+      if (mod && ev.key.toLowerCase() === 'v') {
+        if (hasPty) {
+          ev.preventDefault()
+          void window.orcaFlow.pty.pasteClipboard(sessionId).then((res) => {
+            if (res.ok && res.kind === 'image' && res.path) {
+              const name = res.path.split(/[\\/]/).pop() || res.path
+              flashNotice(`已将剪贴板图片保存并注入终端：${name}`)
+            }
+          })
+          return false
+        }
+      }
+      if (mod && ev.key.toLowerCase() === 'c' && term.hasSelection()) {
+        const sel = term.getSelection()
+        if (sel) {
+          void navigator.clipboard?.writeText(sel)
+          term.clearSelection()
+          return false
+        }
+      }
+      return true
+    })
 
     // Restore existing live session scrollback when switching back to this tab
     if (hasPty) {
@@ -205,6 +239,48 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
     setSessionState('exited')
   }
 
+  const handleInsertImage = async (): Promise<void> => {
+    if (!window.orcaFlow?.pty) return
+    // First try clipboard screenshot; if none, open native image picker
+    const clip = await window.orcaFlow.pty.pasteClipboard(sessionId)
+    if (clip.ok && clip.kind === 'image' && clip.path) {
+      const name = clip.path.split(/[\\/]/).pop() || clip.path
+      flashNotice(`已粘贴剪贴板图片：${name}`)
+      termRef.current?.focus()
+      return
+    }
+    const picked = await window.orcaFlow.dialog.pickImage()
+    if (!picked) return
+    const formatted = /\s/.test(picked) ? `"${picked}" ` : `${picked} `
+    await window.orcaFlow.pty.write(sessionId, formatted)
+    const name = picked.split(/[\\/]/).pop() || picked
+    flashNotice(`已插入图片路径：${name}`)
+    termRef.current?.focus()
+  }
+
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>): Promise<void> => {
+    e.preventDefault()
+    setDragOver(false)
+    if (!window.orcaFlow?.pty) return
+    const files = Array.from(e.dataTransfer.files || [])
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        const buf = await file.arrayBuffer()
+        const bytes = new Uint8Array(buf)
+        let binary = ''
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+        const b64 = btoa(binary)
+        const ext = file.name.split('.').pop() || 'png'
+        const res = await window.orcaFlow.pty.saveImageBytes(sessionId, ext, b64)
+        if (res.ok && res.path) {
+          const name = res.path.split(/[\\/]/).pop() || res.path
+          flashNotice(`已拖入图片并注入终端：${name}`)
+        }
+      }
+    }
+    termRef.current?.focus()
+  }
+
   const badge = STATE_BADGE[sessionState]
   const isAlive = sessionState !== 'exited'
 
@@ -246,6 +322,13 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
         <div className="flex items-center gap-1.5 select-none">
           {isAlive && (
             <>
+              <button
+                onClick={() => void handleInsertImage()}
+                className="px-2 py-1 rounded border tint-primary cursor-pointer"
+                title="粘贴剪贴板截图或选择本地图片（在终端内按 Ctrl+V 也支持直接粘贴截图）"
+              >
+                🖼 粘贴/插入图片
+              </button>
               <button
                 onClick={() => void handleCtrlC()}
                 className="px-2 py-1 rounded border border-[var(--border)] hover:border-[var(--warning)] text-[var(--warning)] cursor-pointer"
@@ -309,12 +392,25 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
       {errorMsg && (
         <div className="px-3.5 py-2 border-b border-[var(--error)] tint-error text-xs">{errorMsg}</div>
       )}
+      {pasteNotice && (
+        <div className="px-3.5 py-1.5 border-b border-[var(--primary)] tint-success text-xs">
+          ✓ {pasteNotice}
+        </div>
+      )}
 
-      {/* Real xterm.js Viewport */}
+      {/* Real xterm.js Viewport (supports Ctrl+V screenshot paste & image drag-and-drop) */}
       <div
         ref={containerRef}
         onClick={() => termRef.current?.focus()}
-        className={`w-full bg-[#0d1117] p-2 ${props.heightClass || 'h-[360px]'}`}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragOver(true)
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => void handleDropFiles(e)}
+        className={`w-full bg-[#0d1117] p-2 transition ${
+          dragOver ? 'ring-2 ring-inset ring-[var(--primary)]' : ''
+        } ${props.heightClass || 'h-[360px]'}`}
       />
     </div>
   )

@@ -1,4 +1,6 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import type {
   CliAgentProfile,
   GuardrailsConfig,
@@ -73,6 +75,16 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     return res.canceled ? null : res.filePaths[0] || null
   })
 
+  ipcMain.handle('dialog:pickImage', async () => {
+    const win = getMainWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled ? null : res.filePaths[0] || null
+  })
+
   ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {
     return shell.openPath(targetPath)
   })
@@ -121,6 +133,7 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     ) => {
       return startCliAgentRun({
         ...params,
+        extraDirs: [...(params.extraDirs || []), store.getAttachmentsDir()],
         extraEnv: resolveAutoEnv(),
         onOutput: (evt) => {
           getMainWindow()?.webContents.send('agents:output', evt)
@@ -156,11 +169,57 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     ) => {
       return startPtySession({
         ...params,
+        extraDirs: [...(params.extraDirs || []), store.getAttachmentsDir()],
         extraEnv: resolveAutoEnv(),
         onData: (evt) => getMainWindow()?.webContents.send('pty:data', evt),
         onStatus: (evt) => getMainWindow()?.webContents.send('pty:status', evt),
         onExit: (evt) => getMainWindow()?.webContents.send('pty:exit', evt)
       })
+    }
+  )
+  ipcMain.handle(
+    'pty:pasteClipboard',
+    (_e, sessionId: string): { ok: boolean; kind: 'image' | 'text' | 'empty'; path?: string } => {
+      const img = clipboard.readImage()
+      if (!img.isEmpty()) {
+        const dir = store.getAttachmentsDir()
+        mkdirSync(dir, { recursive: true })
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const filePath = join(dir, `paste-${stamp}.png`)
+        writeFileSync(filePath, img.toPNG())
+        const formatted = /\s/.test(filePath) ? `"${filePath}" ` : `${filePath} `
+        writePtySession(sessionId, formatted)
+        return { ok: true, kind: 'image', path: filePath }
+      }
+      const text = clipboard.readText()
+      if (text) {
+        writePtySession(sessionId, text)
+        return { ok: true, kind: 'text' }
+      }
+      return { ok: false, kind: 'empty' }
+    }
+  )
+  ipcMain.handle(
+    'pty:saveImageBytes',
+    (
+      _e,
+      sessionId: string,
+      ext: string,
+      base64Data: string
+    ): { ok: boolean; path?: string; error?: string } => {
+      try {
+        const dir = store.getAttachmentsDir()
+        mkdirSync(dir, { recursive: true })
+        const safeExt = ext.replace(/[^a-zA-Z0-9]/g, '') || 'png'
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const filePath = join(dir, `drop-${stamp}.${safeExt}`)
+        writeFileSync(filePath, Buffer.from(base64Data, 'base64'))
+        const formatted = /\s/.test(filePath) ? `"${filePath}" ` : `${filePath} `
+        writePtySession(sessionId, formatted)
+        return { ok: true, path: filePath }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
     }
   )
   ipcMain.handle('pty:write', (_e, sessionId: string, data: string) => writePtySession(sessionId, data))

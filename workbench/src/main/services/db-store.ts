@@ -63,6 +63,7 @@ function readJsonSafe<T>(filePath: string): T | null {
 export class LocalStateStore {
   private readonly dataDir: string
   private readonly runsDir: string
+  private readonly attachmentsDir: string
   private readonly settingsPath: string
   private readonly spacesPath: string
   private readonly runtimePath: string
@@ -72,16 +73,22 @@ export class LocalStateStore {
   constructor(userDataDir: string) {
     this.dataDir = join(userDataDir, 'data')
     this.runsDir = join(userDataDir, 'runs')
+    this.attachmentsDir = join(userDataDir, 'attachments')
     this.settingsPath = join(this.dataDir, 'settings.json')
     this.spacesPath = join(this.dataDir, 'spaces.json')
     this.runtimePath = join(this.dataDir, 'runtime.json')
     this.defaultKbBaseDir = join(userDataDir, 'kb')
     mkdirSync(this.dataDir, { recursive: true })
     mkdirSync(this.runsDir, { recursive: true })
+    mkdirSync(this.attachmentsDir, { recursive: true })
   }
 
   getRunsDir(): string {
     return this.runsDir
+  }
+
+  getAttachmentsDir(): string {
+    return this.attachmentsDir
   }
 
   getDefaultKbBaseDir(): string {

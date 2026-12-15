@@ -30,7 +30,8 @@ const orcaFlowApi = {
   },
   dialog: {
     pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory'),
-    pickExecutable: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickExecutable')
+    pickExecutable: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickExecutable'),
+    pickImage: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage')
   },
   shell: {
     openPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', targetPath)
@@ -99,6 +100,16 @@ const orcaFlowApi = {
       ipcRenderer.invoke('pty:start', params),
     write: (sessionId: string, data: string): Promise<boolean> =>
       ipcRenderer.invoke('pty:write', sessionId, data),
+    pasteClipboard: (
+      sessionId: string
+    ): Promise<{ ok: boolean; kind: 'image' | 'text' | 'empty'; path?: string }> =>
+      ipcRenderer.invoke('pty:pasteClipboard', sessionId),
+    saveImageBytes: (
+      sessionId: string,
+      ext: string,
+      base64Data: string
+    ): Promise<{ ok: boolean; path?: string; error?: string }> =>
+      ipcRenderer.invoke('pty:saveImageBytes', sessionId, ext, base64Data),
     resize: (sessionId: string, cols: number, rows: number): Promise<boolean> =>
       ipcRenderer.invoke('pty:resize', sessionId, cols, rows),
     kill: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('pty:kill', sessionId),
