@@ -123,6 +123,13 @@ export interface KbLogEntry {
   note: string
 }
 
+export interface AttachmentImage {
+  id: string
+  name: string
+  path: string
+  dataUrl?: string
+}
+
 export interface WorkItem {
   id: string
   type: WorkItemType
@@ -132,6 +139,7 @@ export interface WorkItem {
   env: EnvStatus
   retryCount: number
   changeSummary?: string
+  attachments?: AttachmentImage[]
   subtasks: SubTask[]
   intakeDoc: string
   reqDoc: string

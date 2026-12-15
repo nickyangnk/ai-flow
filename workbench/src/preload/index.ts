@@ -3,6 +3,7 @@ import type {
   AgentDetectionResult,
   AgentExitEvent,
   AgentOutputEvent,
+  AttachmentImage,
   CliAgentProfile,
   DeployExecutionResult,
   DiffFile,
@@ -32,6 +33,17 @@ const orcaFlowApi = {
     pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory'),
     pickExecutable: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickExecutable'),
     pickImage: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage')
+  },
+  attachments: {
+    saveClipboardImage: (): Promise<{ ok: boolean; item?: AttachmentImage }> =>
+      ipcRenderer.invoke('attachments:saveClipboardImage'),
+    saveImageBytes: (
+      ext: string,
+      base64Data: string,
+      originalName?: string
+    ): Promise<{ ok: boolean; item?: AttachmentImage; error?: string }> =>
+      ipcRenderer.invoke('attachments:saveImageBytes', ext, base64Data, originalName),
+    pickImages: (): Promise<AttachmentImage[]> => ipcRenderer.invoke('attachments:pickImages')
   },
   shell: {
     openPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', targetPath)

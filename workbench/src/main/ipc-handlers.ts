@@ -1,5 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, extname, join } from 'node:path'
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import type {
   CliAgentProfile,
@@ -83,6 +83,83 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
     }
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return res.canceled ? null : res.filePaths[0] || null
+  })
+
+  // Multi-image attachments for Inbox approvals & New Work Item dialogs
+  const buildImageDataUrl = (filePath: string): string => {
+    try {
+      const ext = extname(filePath).slice(1).toLowerCase() || 'png'
+      const mime = ext === 'jpg' ? 'jpeg' : ext
+      const b64 = readFileSync(filePath).toString('base64')
+      return `data:image/${mime};base64,${b64}`
+    } catch {
+      return ''
+    }
+  }
+
+  ipcMain.handle('attachments:saveClipboardImage', () => {
+    const img = clipboard.readImage()
+    if (img.isEmpty()) return { ok: false }
+    const dir = store.getAttachmentsDir()
+    mkdirSync(dir, { recursive: true })
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${Math.floor(100 + Math.random() * 899)}`
+    const name = `paste-${stamp}.png`
+    const filePath = join(dir, name)
+    const pngBuf = img.toPNG()
+    writeFileSync(filePath, pngBuf)
+    return {
+      ok: true,
+      item: {
+        id: `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name,
+        path: filePath,
+        dataUrl: `data:image/png;base64,${pngBuf.toString('base64')}`
+      }
+    }
+  })
+
+  ipcMain.handle(
+    'attachments:saveImageBytes',
+    (_e, ext: string, base64Data: string, originalName?: string) => {
+      try {
+        const dir = store.getAttachmentsDir()
+        mkdirSync(dir, { recursive: true })
+        const safeExt = (ext || 'png').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'png'
+        const stamp = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${Math.floor(100 + Math.random() * 899)}`
+        const name = originalName?.trim() || `img-${stamp}.${safeExt}`
+        const storedName = `att-${stamp}.${safeExt}`
+        const filePath = join(dir, storedName)
+        writeFileSync(filePath, Buffer.from(base64Data, 'base64'))
+        const mime = safeExt === 'jpg' ? 'jpeg' : safeExt
+        return {
+          ok: true,
+          item: {
+            id: `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            name,
+            path: filePath,
+            dataUrl: `data:image/${mime};base64,${base64Data}`
+          }
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle('attachments:pickImages', async () => {
+    const win = getMainWindow()
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return []
+    return res.filePaths.map((fp) => ({
+      id: `att-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      name: basename(fp),
+      path: fp,
+      dataUrl: buildImageDataUrl(fp)
+    }))
   })
 
   ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {

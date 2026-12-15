@@ -4,6 +4,7 @@ import type {
   AgentDetectionResult,
   AgentOutputEvent,
   AiEngineConfig,
+  AttachmentImage,
   AutonomyPreset,
   CliAgentProfile,
   DeployExecutionResult,
@@ -20,6 +21,7 @@ import type {
   WorkItem,
   WorkItemType
 } from '@shared/types'
+import { AttachmentStrip, extractDroppedImages, extractPastedImages } from './components/AttachmentStrip'
 import { AutopilotView } from './components/AutopilotView'
 import { BoardView, TraceView } from './components/BoardAndTraceView'
 import { InboxView } from './components/InboxView'
@@ -97,6 +99,7 @@ export function App(): React.JSX.Element {
   const [newItemTitle, setNewItemTitle] = useState('')
   const [newItemDesc, setNewItemDesc] = useState('')
   const [newItemRepos, setNewItemRepos] = useState<string[]>([])
+  const [newItemImages, setNewItemImages] = useState<AttachmentImage[]>([])
 
   // New Workflow Template form state
   const [newTplName, setNewTplName] = useState('')
@@ -541,11 +544,22 @@ export function App(): React.JSX.Element {
   }
 
   // Inbox Approvals & KB Conflict Auto-Sync
-  const handleApprove = async (appId: string, action: 'approve' | 'reject', comment: string): Promise<void> => {
+  const handleApprove = async (
+    appId: string,
+    action: 'approve' | 'reject',
+    comment: string,
+    attachments: AttachmentImage[] = []
+  ): Promise<void> => {
     const app = state.approvals.find((a) => a.id === appId)
     if (!app) return
     const item = state.workItems.find((w) => w.id === app.itemId)
     if (!item) return
+
+    const attSuffix =
+      attachments.length > 0
+        ? `（附 ${attachments.length} 张图片：${attachments.map((a) => a.name).join(', ')}）`
+        : ''
+    const fullComment = `${comment || ''}${attSuffix}`.trim()
 
     let kbSyncNote = ''
     let kbPrevContent = ''
@@ -586,6 +600,7 @@ export function App(): React.JSX.Element {
       const nextItems = prev.workItems.map((w) => {
         if (w.id !== item.id) return w
         const nextLogs = [...w.kbLogs]
+        const mergedAttachments = [...(w.attachments || []), ...attachments]
         if (action === 'approve') {
           if (kbConflict) {
             const labelMap = {
@@ -597,14 +612,14 @@ export function App(): React.JSX.Element {
               time: nowTime(),
               action: labelMap[kbConflict.resolution],
               file: kbConflict.targetFile,
-              note: comment || kbSyncNote || '人工裁决通过'
+              note: fullComment || kbSyncNote || '人工裁决通过'
             })
           } else {
             nextLogs.unshift({
               time: nowTime(),
               action: `${app.gateLabel}通过`,
               file: `items/${w.id}/audit.md`,
-              note: comment || '人工审核通过，推进至下一阶段'
+              note: fullComment || '人工审核通过，推进至下一阶段'
             })
           }
           const nextStage = Math.min(8, Math.max(w.stageIdx + 1, app.gateKind === 'code_review' ? 5 : w.stageIdx + 1))
@@ -616,15 +631,21 @@ export function App(): React.JSX.Element {
                 : nextStage >= 8
                   ? 'ready_prod'
                   : w.env
-          return { ...w, stageIdx: nextStage, env: nextEnv, kbLogs: nextLogs }
+          return { ...w, stageIdx: nextStage, env: nextEnv, attachments: mergedAttachments, kbLogs: nextLogs }
         } else {
           nextLogs.unshift({
             time: nowTime(),
             action: `${app.gateLabel}退回重写`,
             file: `items/${w.id}/audit.md`,
-            note: comment || '人工打回给 AI 重新生成'
+            note: fullComment || '人工打回给 AI 重新生成'
           })
-          return { ...w, stageIdx: Math.max(0, w.stageIdx - 1), retryCount: w.retryCount + 1, kbLogs: nextLogs }
+          return {
+            ...w,
+            stageIdx: Math.max(0, w.stageIdx - 1),
+            retryCount: w.retryCount + 1,
+            attachments: mergedAttachments,
+            kbLogs: nextLogs
+          }
         }
       })
 
@@ -1229,12 +1250,13 @@ export function App(): React.JSX.Element {
     showToast(`已创建团队工作流模板「${newTplName.trim()}」`, 'success')
   }
 
-  // Create New Work Item (multi-repo)
+  // Create New Work Item (multi-repo + multi-image)
   const openNewItemModal = (): void => {
     setNewItemTitle('')
     setNewItemDesc('')
     setNewItemType('task')
     setNewItemRepos(curSpace.repos[0] ? [curSpace.repos[0].name] : [])
+    setNewItemImages([])
     setShowNewItemModal(true)
   }
 
@@ -1243,9 +1265,13 @@ export function App(): React.JSX.Element {
       showToast('请填写工作项标题', 'warn')
       return
     }
-    const repos = newItemRepos.length > 0 ? newItemRepos : [curSpace.repos[0]?.name || 'order-service']
+    const repos = newItemRepos.length > 0 ? newItemRepos : [curSpace.repos[0]?.name || 'default-repo']
     const prefix = newItemType === 'prod_defect' ? 'BUG' : newItemType === 'ticket' ? 'TICKET' : 'TASK'
     const id = `${prefix}-${Math.floor(200 + Math.random() * 799)}`
+    const imgNotes =
+      newItemImages.length > 0
+        ? `\n\n### 附件图片 (${newItemImages.length} 张)\n${newItemImages.map((img, i) => `${i + 1}. ${img.name} (${img.path})`).join('\n')}`
+        : ''
     const newItem: WorkItem = {
       id,
       type: newItemType,
@@ -1255,17 +1281,18 @@ export function App(): React.JSX.Element {
       env: 'none',
       retryCount: 0,
       changeSummary: newItemDesc.trim() || newItemTitle.trim(),
+      attachments: newItemImages,
       subtasks: repos.map((r) => ({
         repo: r,
         repoPath: curSpace.repos.find((cfg) => cfg.name === r)?.localPath || '',
         branch: `feat/${id.toLowerCase()}`,
         worktree: `.worktrees/${id.toLowerCase()}-${r}`,
-        agent: 'Claude Code',
+        agent: state.aiEngine.defaultCliId,
         status: '待需求确认',
         tests: '待运行'
       })),
-      intakeDoc: `来源：手动新建。\n${newItemDesc.trim() || newItemTitle.trim()}`,
-      reqDoc: `### 需求目标\n${newItemTitle.trim()}\n\n### 补充背景\n${newItemDesc.trim() || '暂无补充说明'}\n\n### 涉及仓库\n${repos.map((r) => `- ${r}`).join('\n')}`,
+      intakeDoc: `来源：手动新建。\n${newItemDesc.trim() || newItemTitle.trim()}${imgNotes}`,
+      reqDoc: `### 需求目标\n${newItemTitle.trim()}\n\n### 补充背景\n${newItemDesc.trim() || '暂无补充说明'}${imgNotes}\n\n### 涉及仓库\n${repos.map((r) => `- ${r}`).join('\n')}`,
       solDoc: `### 技术方案（待需求确认后由 AI 生成）\n涉及仓库：${repos.join(', ')}`,
       defects: [],
       kbLogs: [{ time: nowTime(), action: '新建工作项', file: `items/${id}/req.md`, note: '已进入需求确认门控' }]
@@ -1732,7 +1759,7 @@ export function App(): React.JSX.Element {
               state={state}
               selectedApprovalId={selectedApprovalId}
               onSelectApproval={setSelectedApprovalId}
-              onApprove={(id, act, comment) => void handleApprove(id, act, comment)}
+              onApprove={(id, act, comment, atts) => void handleApprove(id, act, comment, atts)}
               onUpdateDoc={(itemId, field, value) =>
                 updateState((prev) => ({
                   ...prev,
@@ -2126,15 +2153,55 @@ export function App(): React.JSX.Element {
                   className="w-full mt-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"
                 />
               </div>
-              <div>
-                <label className="text-[var(--muted-foreground)]">背景与验收要求</label>
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  void extractDroppedImages(e).then((added) => {
+                    if (added.length > 0) setNewItemImages((prev) => [...prev, ...added])
+                  })
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <label className="text-[var(--muted-foreground)]">背景与验收要求（支持 Ctrl+V 粘贴多张截图或拖入图片）</label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!hasApi()) return
+                      const picked = await window.orcaFlow.attachments.pickImages()
+                      if (picked.length > 0) setNewItemImages((prev) => [...prev, ...picked])
+                    }}
+                    className="text-[11px] text-[var(--primary)] hover:underline cursor-pointer select-none"
+                  >
+                    + 选择多张图片
+                  </button>
+                </div>
                 <textarea
                   rows={3}
                   value={newItemDesc}
                   onChange={(e) => setNewItemDesc(e.target.value)}
-                  placeholder="补充业务规则、边界条件或线上日志链接..."
+                  onPaste={(e) => {
+                    void extractPastedImages(e).then((added) => {
+                      if (added.length > 0) setNewItemImages((prev) => [...prev, ...added])
+                    })
+                  }}
+                  placeholder="补充业务规则、腾讯文档链接、边界条件，可直接 Ctrl+V 连续粘贴多张需求/Bug 截图..."
                   className="w-full mt-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"
                 />
+                {newItemImages.length > 0 && (
+                  <div className="mt-2 space-y-1">
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      已附 <b className="text-[var(--primary)]">{newItemImages.length}</b> 张图片：
+                    </div>
+                    <AttachmentStrip
+                      images={newItemImages}
+                      onOpen={(fp) => {
+                        if (hasApi()) void window.orcaFlow.shell.openPath(fp)
+                      }}
+                      onRemove={(id) => setNewItemImages((prev) => prev.filter((x) => x.id !== id))}
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <label className="text-[var(--muted-foreground)]">涉及代码仓库（可多选，将自动派生 Worktree）</label>

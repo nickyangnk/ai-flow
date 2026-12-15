@@ -1,12 +1,18 @@
 import React, { useState } from 'react'
-import type { WorkbenchState } from '@shared/types'
+import type { AttachmentImage, WorkbenchState } from '@shared/types'
+import { AttachmentStrip, extractDroppedImages, extractPastedImages } from './AttachmentStrip'
 import { ScoreBars } from './ui-meta'
 
 interface InboxViewProps {
   state: WorkbenchState
   selectedApprovalId: string | null
   onSelectApproval: (id: string) => void
-  onApprove: (appId: string, action: 'approve' | 'reject', comment: string) => void
+  onApprove: (
+    appId: string,
+    action: 'approve' | 'reject',
+    comment: string,
+    attachments?: AttachmentImage[]
+  ) => void
   onUpdateDoc: (itemId: string, field: 'reqDoc' | 'solDoc', value: string) => void
   onSetKbResolution: (appId: string, mode: 'update_kb' | 'keep_kb' | 'exception_only') => void
   onAddInlineComment: (repo: string, line: number, text: string) => void
@@ -23,6 +29,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const [showScores, setShowScores] = useState(false)
   const [activeRepoIdx, setActiveRepoIdx] = useState(0)
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({})
+  const [attachmentDrafts, setAttachmentDrafts] = useState<Record<string, AttachmentImage[]>>({})
   const [editedDocs, setEditedDocs] = useState<Record<string, boolean>>({})
   const [composer, setComposer] = useState<{ repo: string; line: number; text: string } | null>(null)
 
@@ -44,11 +51,103 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const curApp = filtered.find((a) => a.id === selectedApprovalId) || filtered[0] || null
   const it = curApp ? state.workItems.find((w) => w.id === curApp.itemId) || null : null
   const draftVal = curApp ? commentDrafts[curApp.id] || '' : ''
+  const draftImgs = curApp ? attachmentDrafts[curApp.id] || [] : []
+
+  const appendDraftImages = (appId: string, added: AttachmentImage[]): void => {
+    if (added.length === 0) return
+    setAttachmentDrafts((prev) => ({
+      ...prev,
+      [appId]: [...(prev[appId] || []), ...added]
+    }))
+  }
+
+  const removeDraftImage = (appId: string, imgId: string): void => {
+    setAttachmentDrafts((prev) => ({
+      ...prev,
+      [appId]: (prev[appId] || []).filter((x) => x.id !== imgId)
+    }))
+  }
+
+  const pickImagesForCurrent = async (): Promise<void> => {
+    if (!curApp || !window.orcaFlow?.attachments) return
+    const picked = await window.orcaFlow.attachments.pickImages()
+    appendDraftImages(curApp.id, picked)
+  }
+
+  const openImagePath = (fp: string): void => {
+    if (window.orcaFlow?.shell) void window.orcaFlow.shell.openPath(fp)
+  }
 
   const submitApprove = (action: 'approve' | 'reject'): void => {
     if (!curApp) return
-    props.onApprove(curApp.id, action, draftVal)
+    props.onApprove(curApp.id, action, draftVal, draftImgs)
     setCommentDrafts((prev) => ({ ...prev, [curApp.id]: '' }))
+    setAttachmentDrafts((prev) => ({ ...prev, [curApp.id]: [] }))
+  }
+
+  const renderDecisionBar = (opts: {
+    placeholder: string
+    approveLabel: string
+    rejectLabel?: string
+  }): React.JSX.Element => {
+    if (!curApp) return <></>
+    return (
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          void extractDroppedImages(e).then((added) => appendDraftImages(curApp.id, added))
+        }}
+        className="px-6 py-3 border-t border-[var(--border)] bg-[var(--card)] space-y-2.5"
+      >
+        {draftImgs.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              已附 <b className="text-[var(--primary)]">{draftImgs.length}</b> 张图片（提交时自动附带给 AI Agent，支持继续 Ctrl+V 粘贴多张）
+            </div>
+            <AttachmentStrip
+              images={draftImgs}
+              onOpen={openImagePath}
+              onRemove={(id) => removeDraftImage(curApp.id, id)}
+            />
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2.5">
+          <input
+            type="text"
+            value={draftVal}
+            onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [curApp.id]: e.target.value }))}
+            onPaste={(e) => {
+              void extractPastedImages(e).then((added) => appendDraftImages(curApp.id, added))
+            }}
+            placeholder={`${opts.placeholder}（支持 Ctrl+V 粘贴多张截图或拖入图片）`}
+            className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-xs text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"
+          />
+          <button
+            type="button"
+            onClick={() => void pickImagesForCurrent()}
+            className="px-2.5 py-2 rounded-md border border-[var(--border)] hover:border-[var(--primary)] text-xs cursor-pointer select-none shrink-0"
+            title="一次可多选本地图片，也可在输入框内直接按 Ctrl+V 连续粘贴多张截图"
+          >
+            🖼 附图片{draftImgs.length > 0 ? ` (${draftImgs.length})` : ''}
+          </button>
+          {opts.rejectLabel && (
+            <button
+              onClick={() => submitApprove('reject')}
+              className="px-3.5 py-2 rounded-md border tint-warning text-xs font-medium cursor-pointer select-none shrink-0"
+            >
+              {opts.rejectLabel}
+            </button>
+          )}
+          <button
+            onClick={() => submitApprove('approve')}
+            className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none shrink-0"
+          >
+            {opts.approveLabel}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -375,27 +474,11 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                       </div>
                     )}
                   </div>
-                  <div className="px-6 py-3.5 border-t border-[var(--border)] bg-[var(--card)] flex items-center justify-between gap-3">
-                    <input
-                      type="text"
-                      value={draftVal}
-                      onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [curApp.id]: e.target.value }))}
-                      placeholder="输入审核意见或打回修改说明..."
-                      className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-xs text-[var(--foreground)]"
-                    />
-                    <button
-                      onClick={() => submitApprove('reject')}
-                      className="px-3.5 py-2 rounded-md border tint-warning text-xs font-medium cursor-pointer select-none"
-                    >
-                      打回修改{itemCmtCount > 0 ? ` (含 ${itemCmtCount} 条批注)` : ''}
-                    </button>
-                    <button
-                      onClick={() => submitApprove('approve')}
-                      className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none"
-                    >
-                      ✓ 审核通过
-                    </button>
-                  </div>
+                  {renderDecisionBar({
+                    placeholder: '输入审核意见或打回修改说明...',
+                    rejectLabel: `打回修改${itemCmtCount > 0 ? ` (含 ${itemCmtCount} 条批注)` : ''}`,
+                    approveLabel: '✓ 审核通过'
+                  })}
                 </>
               )
             })()
@@ -426,21 +509,10 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                   </div>
                 </div>
               </div>
-              <div className="px-6 py-3.5 border-t border-[var(--border)] bg-[var(--card)] flex items-center justify-between gap-3">
-                <input
-                  type="text"
-                  value={draftVal}
-                  onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [curApp.id]: e.target.value }))}
-                  placeholder="输入人工排查结论或修改指引（如：改为按运单号分区顺序消费）..."
-                  className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-xs text-[var(--foreground)]"
-                />
-                <button
-                  onClick={() => submitApprove('approve')}
-                  className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none"
-                >
-                  注入指引并重置自愈
-                </button>
-              </div>
+              {renderDecisionBar({
+                placeholder: '输入人工排查结论或修改指引（如：改为按运单号分区顺序消费）...',
+                approveLabel: '注入指引并重置自愈'
+              })}
             </>
           ) : (
             (() => {
@@ -533,11 +605,19 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                       </div>
                     )}
 
-                    <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2">
+                    <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
                       <div className="font-semibold text-[var(--muted-foreground)]">原始输入与背景 (00-intake.md)</div>
                       <pre className="whitespace-pre-wrap leading-relaxed font-sans text-[var(--foreground)]">
                         {it.intakeDoc}
                       </pre>
+                      {it.attachments && it.attachments.length > 0 && (
+                        <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            关联附件图片 ({it.attachments.length} 张)：
+                          </div>
+                          <AttachmentStrip images={it.attachments} onOpen={openImagePath} />
+                        </div>
+                      )}
                     </div>
                     <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2">
                       <div className="flex items-center justify-between">
@@ -562,27 +642,11 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                       />
                     </div>
                   </div>
-                  <div className="px-6 py-3.5 border-t border-[var(--border)] bg-[var(--card)] flex items-center justify-between gap-3">
-                    <input
-                      type="text"
-                      value={draftVal}
-                      onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [curApp.id]: e.target.value }))}
-                      placeholder="输入补充要求或打回修改原因..."
-                      className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-xs text-[var(--foreground)]"
-                    />
-                    <button
-                      onClick={() => submitApprove('reject')}
-                      className="px-3.5 py-2 rounded-md border tint-warning text-xs cursor-pointer select-none"
-                    >
-                      打回重写
-                    </button>
-                    <button
-                      onClick={() => submitApprove('approve')}
-                      className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none"
-                    >
-                      {primaryBtnText}
-                    </button>
-                  </div>
+                  {renderDecisionBar({
+                    placeholder: '输入补充要求或打回修改原因...',
+                    rejectLabel: '打回重写',
+                    approveLabel: primaryBtnText
+                  })}
                 </>
               )
             })()
