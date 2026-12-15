@@ -337,6 +337,79 @@ export interface KbHistoryRecord {
   syncedTo: string
 }
 
+export type WorkflowRunStatus =
+  | 'idle'
+  | 'running'
+  | 'paused_human'
+  | 'paused_escalated'
+  | 'waiting_signal'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export type NodeExecutionStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_human'
+  | 'succeeded'
+  | 'rejected'
+  | 'failed'
+  | 'skipped'
+
+export interface NodeExecutionRecord {
+  execId: string
+  nodeId: string
+  nodeName: string
+  nodeType: WorkflowNode['type']
+  attempt: number
+  status: NodeExecutionStatus
+  startedAt: string
+  finishedAt?: string
+  engineUsed?: string
+  decision?:
+    | 'human_approved'
+    | 'human_rejected'
+    | 'ai_auto_approved'
+    | 'guardrail_stopped'
+    | 'circuit_broken'
+  confidenceScore?: number
+  summary: string
+  outputFiles?: string[]
+  error?: string
+}
+
+export interface WorkflowRunRecord {
+  runId: string
+  workItemId: string
+  workflowKey: string
+  workflowName: string
+  currentNodeIndex: number
+  currentNodeId: string
+  status: WorkflowRunStatus
+  retryCounters: Record<string, number>
+  startedAt: string
+  updatedAt: string
+  contextDir: string
+  lastError?: string
+  executions: NodeExecutionRecord[]
+}
+
+export interface DesktopGuiLeaseStatus {
+  holderRunId: string | null
+  holderItemId: string | null
+  acquiredAt: string | null
+  queueLength: number
+}
+
+export interface EngineRunLogEvent {
+  runId: string
+  workItemId: string
+  nodeId: string
+  level: 'info' | 'warn' | 'error'
+  text: string
+  timestamp: string
+}
+
 export interface WorkbenchState {
   isDemoData?: boolean
   spaceId: string
@@ -355,6 +428,7 @@ export interface WorkbenchState {
   }
   autopilotRuns: AutopilotRun[]
   workItems: WorkItem[]
+  workflowRuns: Record<string, WorkflowRunRecord>
   approvals: ApprovalItem[]
   inlineComments: InlineComment[]
   releasePlans: ReleasePlan[]

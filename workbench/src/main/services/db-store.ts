@@ -34,6 +34,7 @@ interface RuntimePartition {
   scanner: WorkbenchState['scanner']
   autopilotRuns: WorkbenchState['autopilotRuns']
   workItems: WorkbenchState['workItems']
+  workflowRuns: WorkbenchState['workflowRuns']
   approvals: WorkbenchState['approvals']
   inlineComments: WorkbenchState['inlineComments']
   releasePlans: WorkbenchState['releasePlans']
@@ -136,6 +137,7 @@ export class LocalStateStore {
         ...rt,
         ...sp,
         ...s,
+        workflowRuns: rt.workflowRuns || {},
         agentProfiles: mergedProfiles,
         aiEngine: { ...DEFAULT_AI_ENGINE_CONFIG, ...(s.aiEngine || {}) },
         llmProviders:
@@ -186,6 +188,7 @@ export class LocalStateStore {
       scanner: next.scanner,
       autopilotRuns: next.autopilotRuns,
       workItems: next.workItems,
+      workflowRuns: next.workflowRuns || {},
       approvals: next.approvals,
       inlineComments: next.inlineComments,
       releasePlans: next.releasePlans,

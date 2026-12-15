@@ -1,5 +1,11 @@
 import React, { useState } from 'react'
-import type { AgentDetectionResult, AgentOutputEvent, WorkbenchState, WorkItemType } from '@shared/types'
+import type {
+  AgentDetectionResult,
+  AgentOutputEvent,
+  EngineRunLogEvent,
+  WorkbenchState,
+  WorkItemType
+} from '@shared/types'
 import { ENV_META, PIPELINE_STAGES, TYPE_META } from './ui-meta'
 import { XtermPanel } from './XtermPanel'
 
@@ -256,9 +262,13 @@ interface TraceViewProps {
   backLabel: string
   detectedAgents: AgentDetectionResult[]
   agentLogs: AgentOutputEvent[]
+  engineLogs: EngineRunLogEvent[]
   activeRunIds: string[]
   onBack: () => void
   onJumpToApproval: (itemId: string) => void
+  onStartWorkflow: (itemId: string) => void
+  onRetryWorkflow: (itemId: string) => void
+  onPauseWorkflow: (itemId: string) => void
   onCreateWorktree: (itemId: string, subIdx: number) => void
   onRunCliAgent: (itemId: string, subIdx: number, profileId: string, prompt: string) => void
   onStopCliAgent: (runId: string) => void
@@ -292,18 +302,33 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
   }
 
   const app = state.approvals.find((a) => a.itemId === it.id)
-  const isEsc = app?.gateKind === 'escalated' || it.retryCount >= state.guardrails.maxAutoRetries
+  const wfRun = state.workflowRuns?.[it.id]
+  const wfDef = wfRun ? state.workflows[wfRun.workflowKey] : Object.values(state.workflows)[0]
+  const isEsc =
+    app?.gateKind === 'escalated' ||
+    wfRun?.status === 'paused_escalated' ||
+    it.retryCount >= state.guardrails.maxAutoRetries
   const itemLogs = props.agentLogs.filter((l) => l.itemId === it.id)
+  const itemEngineLogs = props.engineLogs.filter((l) => l.workItemId === it.id)
   const runIdForItem = props.activeRunIds.find((rid) => rid.startsWith(`cli-${it.id}`))
   const capped = it.retryCount >= state.guardrails.maxAutoRetries
 
   const tabs = [
     { k: 'overview', l: '需求与方案' },
+    { k: 'engine', l: `状态机轨迹 (${wfRun?.executions.length || 0})` },
     { k: 'subtasks', l: `Worktree 与 Agent (${it.subtasks.length})` },
     { k: 'terminal', l: 'Orca 终端 (真实执行)' },
     { k: 'defects', l: `缺陷自愈 (${it.defects.length})` },
     { k: 'kb', l: `知识库与发布 (${it.kbLogs.length})` }
   ]
+
+  const runStatusLabel: Record<string, { label: string; cls: string }> = {
+    running: { label: '⚡ 引擎运行中', cls: 'tint-primary' },
+    paused_human: { label: '👤 等待人工确认', cls: 'tint-warning' },
+    paused_escalated: { label: '🛑 已熔断接管', cls: 'tint-error' },
+    failed: { label: '✕ 节点执行失败', cls: 'tint-error' },
+    completed: { label: '✓ 流程已完成', cls: 'tint-success' }
+  }
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -322,34 +347,76 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
               ↩ 回环 {it.retryCount}/{state.guardrails.maxAutoRetries}
             </span>
           )}
+          {wfRun && runStatusLabel[wfRun.status] && (
+            <span className={`px-2 py-0.5 rounded border ${runStatusLabel[wfRun.status].cls}`}>
+              {runStatusLabel[wfRun.status].label}
+            </span>
+          )}
         </div>
-        {app && (
-          <button
-            onClick={() => props.onJumpToApproval(it.id)}
-            className="px-3 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer select-none"
-          >
-            前往人工处理 ({app.gateLabel}) →
-          </button>
-        )}
+        <div className="flex items-center gap-2 select-none">
+          {!wfRun ? (
+            <button
+              onClick={() => props.onStartWorkflow(it.id)}
+              className="px-3 py-1.5 rounded-md border tint-primary font-medium cursor-pointer"
+            >
+              ▶ 启动真实工作流引擎
+            </button>
+          ) : wfRun.status === 'running' ? (
+            <button
+              onClick={() => props.onPauseWorkflow(it.id)}
+              className="px-3 py-1.5 rounded-md border tint-error font-medium cursor-pointer"
+            >
+              ⏸ 紧急暂停
+            </button>
+          ) : wfRun.status === 'failed' || wfRun.status === 'paused_human' ? (
+            <button
+              onClick={() => props.onRetryWorkflow(it.id)}
+              className="px-3 py-1.5 rounded-md border tint-warning font-medium cursor-pointer"
+            >
+              ↻ 重试 / 继续当前节点
+            </button>
+          ) : null}
+          {app && (
+            <button
+              onClick={() => props.onJumpToApproval(it.id)}
+              className="px-3 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer"
+            >
+              前往人工处理 ({app.gateLabel}) →
+            </button>
+          )}
+        </div>
       </div>
 
+      {wfRun?.lastError && (
+        <div className="px-6 py-2.5 border-b border-[var(--error)] tint-error text-xs flex flex-wrap items-center justify-between gap-2">
+          <span>引擎提示：{wfRun.lastError}</span>
+          <button
+            onClick={() => props.onRetryWorkflow(it.id)}
+            className="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] cursor-pointer select-none"
+          >
+            ↻ 重试此节点
+          </button>
+        </div>
+      )}
+
       <div className="px-6 py-3 border-b border-[var(--border)] bg-[var(--background)] overflow-x-auto flex items-center select-none">
-        {PIPELINE_STAGES.map((st, idx) => {
+        {(wfRun && wfDef ? wfDef.nodes : PIPELINE_STAGES).map((st, idx, arr) => {
+          const activeIdx = wfRun ? wfRun.currentNodeIndex : it.stageIdx
           let cls = 'border-[var(--border)] text-[var(--muted-foreground)]'
           let prefix = ''
-          if (idx < it.stageIdx) {
+          if (idx < activeIdx || wfRun?.status === 'completed') {
             cls = 'tint-success'
             prefix = '✓ '
-          } else if (idx === it.stageIdx) {
-            if (isEsc) {
+          } else if (idx === activeIdx) {
+            if (isEsc || wfRun?.status === 'failed') {
               cls = 'tint-error font-semibold'
               prefix = '🛑 '
-            } else if (app) {
-              cls = 'tint-error font-semibold'
+            } else if (app || wfRun?.status === 'paused_human') {
+              cls = 'tint-warning font-semibold'
               prefix = '👤 '
             } else {
               cls = 'tint-primary font-semibold'
-              prefix = '● '
+              prefix = '⚡ '
             }
           }
           return (
@@ -358,7 +425,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 {prefix}
                 {st.name}
               </span>
-              {idx < PIPELINE_STAGES.length - 1 && <span className="mx-1.5 text-[var(--muted-foreground)]">→</span>}
+              {idx < arr.length - 1 && <span className="mx-1.5 text-[var(--muted-foreground)]">→</span>}
             </div>
           )
         })}
@@ -401,6 +468,100 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 </pre>
               </div>
             </div>
+          </div>
+        )}
+
+        {tab === 'engine' && (
+          <div className="space-y-4 text-xs">
+            <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-sm">
+                  Workflow DAG 引擎实例：{wfRun ? `${wfRun.runId}（${wfRun.workflowName}）` : '尚未启动'}
+                </div>
+                {wfRun && (
+                  <div className="mono text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                    交接产物目录：{wfRun.contextDir}（含每步 context.json / result.json）
+                  </div>
+                )}
+              </div>
+              {!wfRun && (
+                <button
+                  onClick={() => props.onStartWorkflow(it.id)}
+                  className="px-3 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
+                >
+                  ▶ 启动真实工作流
+                </button>
+              )}
+            </div>
+
+            {wfRun && wfRun.executions.length > 0 ? (
+              <div className="space-y-2">
+                {wfRun.executions.map((ex) => (
+                  <div
+                    key={ex.execId}
+                    className="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{ex.nodeName}</span>
+                        <span className="mono text-[11px] text-[var(--muted-foreground)]">
+                          #{ex.nodeId} · 第 {ex.attempt} 次
+                        </span>
+                        {ex.engineUsed && (
+                          <span className="mono px-1.5 py-0.5 rounded border tint-muted text-[10px]">
+                            {ex.engineUsed}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] ${
+                          ex.status === 'succeeded'
+                            ? 'tint-success'
+                            : ex.status === 'failed' || ex.status === 'rejected'
+                              ? 'tint-error'
+                              : ex.status === 'waiting_human'
+                                ? 'tint-warning'
+                                : 'tint-primary'
+                        }`}
+                      >
+                        {ex.status}
+                      </span>
+                    </div>
+                    <div className="text-[var(--muted-foreground)] leading-relaxed">{ex.summary}</div>
+                    {ex.outputFiles && ex.outputFiles.length > 0 && (
+                      <div className="mono text-[11px] text-[var(--primary)]">
+                        产物：{ex.outputFiles.join(', ')}
+                      </div>
+                    )}
+                    {ex.error && <div className="text-[11px] text-[var(--error)]">{ex.error}</div>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-[var(--muted-foreground)]">
+                点击「▶ 启动真实工作流」后，引擎将严格按照 .workflow.yaml 顺序调度节点并记录每步执行轨迹。
+              </div>
+            )}
+
+            {itemEngineLogs.length > 0 && (
+              <div className="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] mono space-y-1 max-h-56 overflow-y-auto">
+                <div className="font-semibold text-[var(--muted-foreground)] mb-1">实时引擎日志</div>
+                {itemEngineLogs.map((l, i) => (
+                  <div
+                    key={i}
+                    className={
+                      l.level === 'error'
+                        ? 'text-[var(--error)]'
+                        : l.level === 'warn'
+                          ? 'text-[var(--warning)]'
+                          : 'text-[var(--foreground)]'
+                    }
+                  >
+                    [{l.timestamp}] [{l.nodeId}] {l.text}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

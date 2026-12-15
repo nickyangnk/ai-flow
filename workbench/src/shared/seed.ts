@@ -354,6 +354,7 @@ export function createCleanState(defaultKbBaseDir = '.kb'): WorkbenchState {
     },
     autopilotRuns: [],
     workItems: [],
+    workflowRuns: {},
     approvals: [],
     inlineComments: [],
     releasePlans: [],
@@ -809,6 +810,7 @@ export function createInitialState(defaultKbBaseDir = '.kb'): WorkbenchState {
         kbLogs: [{ time: '12-10 21:00', action: '生产发布完成', file: 'releases/REL-2026.12.10/release-plan.md', note: '云效 Flow 生产发布成功' }]
       }
     ],
+    workflowRuns: {},
     approvals: [
       {
         id: 'APP-3',

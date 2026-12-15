@@ -8,6 +8,8 @@ import type {
   AutonomyPreset,
   CliAgentProfile,
   DeployExecutionResult,
+  DesktopGuiLeaseStatus,
+  EngineRunLogEvent,
   GuardrailsConfig,
   LlmApiProvider,
   PolicyMode,
@@ -74,6 +76,13 @@ export function App(): React.JSX.Element {
   const [detectedAgents, setDetectedAgents] = useState<AgentDetectionResult[]>([])
   const [detectingAgents, setDetectingAgents] = useState(false)
   const [agentLogs, setAgentLogs] = useState<AgentOutputEvent[]>([])
+  const [engineLogs, setEngineLogs] = useState<EngineRunLogEvent[]>([])
+  const [guiLease, setGuiLease] = useState<DesktopGuiLeaseStatus>({
+    holderRunId: null,
+    holderItemId: null,
+    acquiredAt: null,
+    queueLength: 0
+  })
   const [activeRunIds, setActiveRunIds] = useState<string[]>([])
   const [lastDeployResult, setLastDeployResult] = useState<DeployExecutionResult | null>(null)
   const [simRunning, setSimRunning] = useState(false)
@@ -157,6 +166,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     let unsubOut: (() => void) | undefined
     let unsubExit: (() => void) | undefined
+    let unsubEngineState: (() => void) | undefined
+    let unsubEngineLog: (() => void) | undefined
+    let unsubGuiLease: (() => void) | undefined
 
     const bootstrap = async (): Promise<void> => {
       if (hasApi()) {
@@ -171,6 +183,8 @@ export function App(): React.JSX.Element {
           setDetectingAgents(false)
           const active = await window.orcaFlow.agents.active()
           setActiveRunIds(active)
+          const lease = await window.orcaFlow.engine.guiLeaseStatus()
+          setGuiLease(lease)
         } catch (err) {
           console.error('Bootstrap error:', err)
           setDetectingAgents(false)
@@ -186,6 +200,15 @@ export function App(): React.JSX.Element {
             evt.exitCode === 0 ? 'success' : 'warn'
           )
         })
+        unsubEngineState = window.orcaFlow.engine.onStateChanged((next) => {
+          setState(next)
+        })
+        unsubEngineLog = window.orcaFlow.engine.onRunLog((evt) => {
+          setEngineLogs((prev) => [...prev.slice(-399), evt])
+        })
+        unsubGuiLease = window.orcaFlow.engine.onGuiLeaseChanged((st) => {
+          setGuiLease(st)
+        })
       }
       setLoaded(true)
     }
@@ -194,6 +217,9 @@ export function App(): React.JSX.Element {
     return () => {
       unsubOut?.()
       unsubExit?.()
+      unsubEngineState?.()
+      unsubEngineLog?.()
+      unsubGuiLease?.()
       simTimersRef.current.forEach((t) => window.clearTimeout(t))
     }
   }, [showToast])
@@ -554,6 +580,27 @@ export function App(): React.JSX.Element {
     if (!app) return
     const item = state.workItems.find((w) => w.id === app.itemId)
     if (!item) return
+
+    // If this work item is managed by the real Workflow DAG Engine, delegate to engine.resumeGate!
+    if (hasApi() && state.workflowRuns?.[item.id]) {
+      const res = await window.orcaFlow.engine.resumeGate({
+        workItemId: item.id,
+        action,
+        comment,
+        attachments
+      })
+      if (!res.ok) {
+        showToast(`引擎恢复失败：${res.error || '未知错误'}`, 'warn')
+        return
+      }
+      showToast(
+        action === 'approve'
+          ? `${item.id} 审批通过，Workflow 引擎已继续推进下一节点`
+          : `${item.id} 已打回，Workflow 引擎正携带意见回退上游 Agent 重做`,
+        action === 'approve' ? 'success' : 'warn'
+      )
+      return
+    }
 
     const attSuffix =
       attachments.length > 0
@@ -1295,32 +1342,31 @@ export function App(): React.JSX.Element {
       reqDoc: `### 需求目标\n${newItemTitle.trim()}\n\n### 补充背景\n${newItemDesc.trim() || '暂无补充说明'}${imgNotes}\n\n### 涉及仓库\n${repos.map((r) => `- ${r}`).join('\n')}`,
       solDoc: `### 技术方案（待需求确认后由 AI 生成）\n涉及仓库：${repos.join(', ')}`,
       defects: [],
-      kbLogs: [{ time: nowTime(), action: '新建工作项', file: `items/${id}/req.md`, note: '已进入需求确认门控' }]
+      kbLogs: [{ time: nowTime(), action: '新建工作项', file: `items/${id}/00-intake.md`, note: '交由 Workflow DAG 引擎驱动执行' }]
     }
 
-    const appId = `APP-${Date.now().toString().slice(-4)}`
-    updateState((prev) => ({
-      ...prev,
-      workItems: [newItem, ...prev.workItems],
-      approvals: [
-        {
-          id: appId,
-          itemId: id,
-          gateKind: 'requirement_confirm',
-          gateLabel: '需求确认',
-          stopType: 'policy',
-          stopTag: '策略门控',
-          stopReason: `新工作项 ${id} 涉及 ${repos.length} 个仓库，按当前权责矩阵进入需求人工确认。`,
-          scores: { req: 91, arch: 90, test: 90, safety: 92 },
-          time: '刚刚'
-        },
-        ...prev.approvals
-      ]
-    }))
+    const nextState: WorkbenchState = {
+      ...state,
+      workItems: [newItem, ...state.workItems]
+    }
+    setState(nextState)
     setShowNewItemModal(false)
-    setSelectedApprovalId(appId)
-    setView('inbox')
-    showToast(`已创建 ${id} 并自动送入「待我处理」需求确认`, 'success')
+    setTraceItemId(id)
+    setTraceInitTab('overview')
+    setView('trace')
+
+    if (hasApi()) {
+      void window.orcaFlow.state.save(nextState).then(async () => {
+        const res = await window.orcaFlow.engine.start(id, curSpace.defaultWorkflowId)
+        if (!res.ok) {
+          showToast(`工作流启动失败：${res.error || '未知错误'}`, 'warn')
+        } else {
+          showToast(`已创建 ${id} 并启动真实 Workflow 引擎（${res.run?.workflowName}）`, 'success')
+        }
+      })
+    } else {
+      showToast(`已创建 ${id}`, 'success')
+    }
   }
 
   // Open Plugin Config Modal
@@ -1615,6 +1661,18 @@ export function App(): React.JSX.Element {
         </div>
 
         <div className="flex items-center gap-2 text-xs shrink-0">
+          {guiLease.holderItemId && (
+            <button
+              onClick={() => {
+                if (hasApi()) void window.orcaFlow.engine.releaseGuiLease()
+                showToast('已强制收回桌面 GUI 操控锁', 'warn')
+              }}
+              className="px-2.5 py-1.5 rounded-md border tint-error font-semibold cursor-pointer"
+              title="当前有 Agent 持有桌面 GUI 互斥锁，点击立即强制收回"
+            >
+              🖱 桌面锁: {guiLease.holderItemId}（点此收回）
+            </button>
+          )}
           <button
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             className="px-2.5 py-1.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
@@ -1811,9 +1869,29 @@ export function App(): React.JSX.Element {
               backLabel={prevView === 'inbox' ? '待我处理' : prevView === 'autopilot' ? 'AI 自治中控台' : '全景看板'}
               detectedAgents={detectedAgents}
               agentLogs={agentLogs}
+              engineLogs={engineLogs}
               activeRunIds={activeRunIds}
               onBack={() => setView(prevView)}
               onJumpToApproval={jumpToApproval}
+              onStartWorkflow={(id) => {
+                if (!hasApi()) return
+                void window.orcaFlow.engine.start(id, curSpace.defaultWorkflowId).then((r) => {
+                  if (!r.ok) showToast(`启动失败：${r.error}`, 'warn')
+                  else showToast(`已启动工作流：${r.run?.workflowName}`, 'success')
+                })
+              }}
+              onRetryWorkflow={(id) => {
+                if (!hasApi()) return
+                void window.orcaFlow.engine.retry(id).then((r) => {
+                  if (!r.ok) showToast(`重试失败：${r.error}`, 'warn')
+                  else showToast('已重新调度当前工作流节点', 'info')
+                })
+              }}
+              onPauseWorkflow={(id) => {
+                if (!hasApi()) return
+                void window.orcaFlow.engine.pause(id)
+                showToast('已暂停工作流执行', 'warn')
+              }}
               onCreateWorktree={(id, idx) => void handleCreateWorktree(id, idx)}
               onRunCliAgent={(id, idx, profileId, prompt) => void handleRunCliAgent(id, idx, profileId, prompt)}
               onStopCliAgent={(rid) => void handleStopCliAgent(rid)}

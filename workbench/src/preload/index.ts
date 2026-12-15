@@ -6,7 +6,9 @@ import type {
   AttachmentImage,
   CliAgentProfile,
   DeployExecutionResult,
+  DesktopGuiLeaseStatus,
   DiffFile,
+  EngineRunLogEvent,
   GuardrailsConfig,
   LlmApiProvider,
   PtyDataEvent,
@@ -17,10 +19,45 @@ import type {
   StorageSummary,
   WorkbenchState,
   WorkflowDefinition,
-  WorkflowNode
+  WorkflowNode,
+  WorkflowRunRecord
 } from '../shared/types'
 
 const orcaFlowApi = {
+  engine: {
+    start: (
+      workItemId: string,
+      workflowKey?: string
+    ): Promise<{ ok: boolean; run?: WorkflowRunRecord; error?: string }> =>
+      ipcRenderer.invoke('engine:start', workItemId, workflowKey),
+    resumeGate: (params: {
+      workItemId: string
+      action: 'approve' | 'reject'
+      comment: string
+      attachments?: AttachmentImage[]
+    }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('engine:resumeGate', params),
+    retry: (workItemId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('engine:retry', workItemId),
+    pause: (workItemId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('engine:pause', workItemId),
+    guiLeaseStatus: (): Promise<DesktopGuiLeaseStatus> => ipcRenderer.invoke('engine:guiLeaseStatus'),
+    releaseGuiLease: (runId?: string): Promise<DesktopGuiLeaseStatus> =>
+      ipcRenderer.invoke('engine:releaseGuiLease', runId),
+    onStateChanged: (cb: (state: WorkbenchState) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, st: WorkbenchState): void => cb(st)
+      ipcRenderer.on('engine:stateChanged', listener)
+      return () => ipcRenderer.removeListener('engine:stateChanged', listener)
+    },
+    onRunLog: (cb: (evt: EngineRunLogEvent) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, evt: EngineRunLogEvent): void => cb(evt)
+      ipcRenderer.on('engine:runLog', listener)
+      return () => ipcRenderer.removeListener('engine:runLog', listener)
+    },
+    onGuiLeaseChanged: (cb: (status: DesktopGuiLeaseStatus) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, st: DesktopGuiLeaseStatus): void => cb(st)
+      ipcRenderer.on('engine:guiLeaseChanged', listener)
+      return () => ipcRenderer.removeListener('engine:guiLeaseChanged', listener)
+    }
+  },
   state: {
     load: (): Promise<WorkbenchState> => ipcRenderer.invoke('state:load'),
     save: (next: WorkbenchState): Promise<WorkbenchState> => ipcRenderer.invoke('state:save', next),

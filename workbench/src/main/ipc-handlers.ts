@@ -2,12 +2,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import type {
+  AttachmentImage,
   CliAgentProfile,
   GuardrailsConfig,
   LlmApiProvider,
   WorkbenchState,
   WorkflowDefinition
 } from '../shared/types'
+import type { WorkflowEngine } from './engine/workflow-engine'
 import {
   detectCliAgents,
   getActiveRunIds,
@@ -44,7 +46,32 @@ import {
   writeKbFile
 } from './services/kb-service'
 
-export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () => BrowserWindow | null): void {
+export function registerIpcHandlers(
+  store: LocalStateStore,
+  engine: WorkflowEngine,
+  getMainWindow: () => BrowserWindow | null
+): void {
+  // Real Workflow DAG State-Machine Engine IPC
+  ipcMain.handle('engine:start', async (_e, workItemId: string, workflowKey?: string) =>
+    engine.startRun(workItemId, workflowKey)
+  )
+  ipcMain.handle(
+    'engine:resumeGate',
+    async (
+      _e,
+      params: {
+        workItemId: string
+        action: 'approve' | 'reject'
+        comment: string
+        attachments?: AttachmentImage[]
+      }
+    ) => engine.resumeGate(params)
+  )
+  ipcMain.handle('engine:retry', async (_e, workItemId: string) => engine.retryCurrentNode(workItemId))
+  ipcMain.handle('engine:pause', (_e, workItemId: string) => engine.pauseRun(workItemId))
+  ipcMain.handle('engine:guiLeaseStatus', () => engine.getGuiLeaseStatus())
+  ipcMain.handle('engine:releaseGuiLease', (_e, runId?: string) => engine.releaseGuiLease(runId))
+
   // State persistence (Plan A split-JSON store)
   ipcMain.handle('state:load', () => store.load())
   ipcMain.handle('state:save', (_e, next: WorkbenchState) => store.save(next))

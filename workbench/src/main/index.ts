@@ -1,5 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
+import { WorkflowEngine } from './engine/workflow-engine'
 import { registerIpcHandlers } from './ipc-handlers'
 import { LocalStateStore } from './services/db-store'
 import { killAllPtySessions } from './services/pty-service'
@@ -56,7 +57,19 @@ app
   .whenReady()
   .then(() => {
     const store = new LocalStateStore(app.getPath('userData'))
-    registerIpcHandlers(store, () => mainWindow)
+    const engine = new WorkflowEngine(store, {
+      onStateChanged: (next) => {
+        mainWindow?.webContents.send('engine:stateChanged', next)
+      },
+      onRunLog: (evt) => {
+        mainWindow?.webContents.send('engine:runLog', evt)
+      },
+      onGuiLeaseChanged: (status) => {
+        mainWindow?.webContents.send('engine:guiLeaseChanged', status)
+      }
+    })
+    engine.recoverRunsOnBoot()
+    registerIpcHandlers(store, engine, () => mainWindow)
     createWindow()
 
     app.on('activate', () => {
