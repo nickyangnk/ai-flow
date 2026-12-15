@@ -128,7 +128,25 @@ export async function startPtySession(params: {
     deferStdinPrompt = built.deferStdinPrompt
     label = `${profile.name} (交互式 TUI)`
 
-    if (found.runtimeExecutable) {
+    // DeepSeek Harness desktop bundle only ships `headless` profile (requires a task argument).
+    // When user launches with an empty prompt, open an interactive PowerShell with `dsh` pre-wired
+    // instead of exiting immediately with `dsh: a task is required`.
+    const isDshHeadlessWithoutTask =
+      profile.id === 'deepseek-harness' &&
+      !(initialPrompt || '').trim() &&
+      found.resolvedPath.toLowerCase().endsWith('dsh.cmd')
+
+    if (isDshHeadlessWithoutTask && isWin) {
+      const escapedPath = found.resolvedPath.replace(/'/g, "''")
+      const initCmd = [
+        `function global:dsh { & '${escapedPath}' @args }`,
+        `Write-Host 'DeepSeek Harness (dsh) 终端已就绪（桌面版仅含 headless 模式，需传任务文本）' -ForegroundColor Cyan`,
+        `Write-Host '示例: dsh --profile headless "分析当前目录结构"' -ForegroundColor DarkGray`
+      ].join('; ')
+      file = 'powershell.exe'
+      args = ['-NoLogo', '-NoExit', '-Command', initCmd]
+      label = `${profile.name} (dsh 交互 Shell)`
+    } else if (found.runtimeExecutable) {
       file = found.runtimeExecutable
       args = [found.resolvedPath, ...built.args]
     } else if (isWin && found.resolvedPath.toLowerCase().endsWith('.cmd')) {

@@ -296,7 +296,9 @@ export function XtermPanel(props: XtermPanelProps): React.JSX.Element {
           >
             {runnableAgents.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name}（交互式 TUI）
+                {a.id === 'deepseek-harness'
+                  ? `${a.name}（需填初始指令 / dsh Shell）`
+                  : `${a.name}（全屏交互式 TUI）`}
               </option>
             ))}
             <option value="__shell__">本机 PowerShell / Shell 终端</option>
