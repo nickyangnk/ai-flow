@@ -1,0 +1,298 @@
+export type WorkItemType = 'task' | 'prod_defect' | 'ticket'
+export type EnvStatus = 'none' | 'dev' | 'test' | 'staging' | 'ready_prod' | 'prod'
+export type AutonomyPreset = 'L1' | 'L2' | 'L3' | 'CUSTOM'
+export type PolicyMode = 'human' | 'ai_gated' | 'ai_auto'
+export type PolicyRowKey =
+  | 'claim'
+  | 'requirement'
+  | 'solution'
+  | 'code_review'
+  | 'bug_loop'
+  | 'prod_release'
+
+export type GateKind =
+  | 'requirement_confirm'
+  | 'solution_confirm'
+  | 'code_review'
+  | 'escalated'
+  | 'kb_conflict_fix'
+
+export type StopType =
+  | 'guardrail'
+  | 'low_confidence'
+  | 'circuit_breaker'
+  | 'policy'
+  | 'manual_brake'
+  | 'kb_conflict'
+
+export type PolicyMatrix = Record<PolicyRowKey, Record<WorkItemType, PolicyMode>>
+
+export interface RepoConfig {
+  name: string
+  localPath: string
+  highRisk: boolean
+}
+
+export interface TeamSpace {
+  id: string
+  name: string
+  kbPath: string
+  syncSource: string
+  defaultDeploy: string
+  repos: RepoConfig[]
+}
+
+export interface DiffLine {
+  n1: number | null
+  n2: number | null
+  type: 'ctx' | 'add' | 'del'
+  text: string
+}
+
+export interface DiffFile {
+  name: string
+  adds: number
+  dels: number
+  hunk: string
+  lines: DiffLine[]
+}
+
+export interface SubTask {
+  repo: string
+  repoPath?: string
+  branch: string
+  worktree: string
+  agent: string
+  status: string
+  tests: string
+  files?: DiffFile[]
+}
+
+export interface DefectRecord {
+  id: string
+  env: 'dev' | 'test' | 'staging'
+  title: string
+  status: string
+  time: string
+}
+
+export interface KbLogEntry {
+  time: string
+  action: string
+  file: string
+  note: string
+}
+
+export interface WorkItem {
+  id: string
+  type: WorkItemType
+  source: string
+  title: string
+  stageIdx: number
+  env: EnvStatus
+  retryCount: number
+  changeSummary?: string
+  subtasks: SubTask[]
+  intakeDoc: string
+  reqDoc: string
+  solDoc: string
+  defects: DefectRecord[]
+  kbLogs: KbLogEntry[]
+}
+
+export interface ReviewScores {
+  req: number
+  arch: number
+  test: number
+  safety: number
+}
+
+export interface KbConflict {
+  targetFile: string
+  summary: string
+  oldLines: string[]
+  newLines: string[]
+  updatedDocContent: string
+  resolution: 'update_kb' | 'keep_kb' | 'exception_only'
+}
+
+export interface ApprovalItem {
+  id: string
+  itemId: string
+  gateKind: GateKind
+  gateLabel: string
+  stopType: StopType
+  stopTag: string
+  stopReason: string
+  scores: ReviewScores
+  time: string
+  kbConflict?: KbConflict
+}
+
+export interface InlineComment {
+  id: string
+  repo: string
+  line: number
+  text: string
+}
+
+export interface AutopilotRun {
+  id: string
+  itemId: string
+  type: WorkItemType
+  title: string
+  repo: string
+  status: 'running' | 'completed' | 'stopped_guardrail' | 'paused_manual'
+  currentStep: number
+  coder: string
+  reviewer: string
+  scores: ReviewScores
+  totalScore: number
+  liveLog: string
+  stopReason: string | null
+  reverted: boolean
+}
+
+export interface ScannerFeedItem {
+  id: string
+  type: WorkItemType
+  title: string
+  status: 'claimed' | 'skipped'
+  reason: string
+  time: string
+}
+
+export interface ReleaseStep {
+  name: string
+  done: boolean
+}
+
+export interface ReleasePlan {
+  id: string
+  name: string
+  mode: 'batch' | 'single'
+  tag: string
+  status: 'pending_approval' | 'releasing' | 'released'
+  itemIds: string[]
+  adapter: string
+  createdAt: string
+  rollbackPlan: string
+  steps: ReleaseStep[]
+}
+
+export interface WorkflowNode {
+  id: string
+  name: string
+  type: 'scanner' | 'agent' | 'gate' | 'action' | 'release_pool'
+  policyKey?: PolicyRowKey | ''
+  executor: string
+  adapter: string
+  approvalMode: 'inherit' | 'human' | 'ai_gated' | 'ai_auto'
+  hasLoop: boolean
+  desc: string
+}
+
+export interface WorkflowDefinition {
+  id: string
+  name: string
+  file: string
+  nodes: WorkflowNode[]
+}
+
+export interface GuardrailsConfig {
+  highRiskPaths: boolean
+  highRiskPattern: string
+  maxAutoRetries: number
+  minConfidence: number
+  enforceHeterogeneousReview: boolean
+  kbConflictStop: boolean
+}
+
+export interface CliAgentProfile {
+  id: string
+  name: string
+  command: string
+  argsTemplate: string[]
+  roleHint: string
+  isCustom?: boolean
+}
+
+export interface AgentDetectionResult {
+  id: string
+  name: string
+  command: string
+  installed: boolean
+  resolvedPath?: string
+  version?: string
+}
+
+export interface PluginConfigItem {
+  id: string
+  category: '工作项与巡检源' | '发布适配器' | '知识库同步' | '编审分离引擎'
+  name: string
+  desc: string
+  connected: boolean
+  isKbProvider?: boolean
+  detail: string
+  config: {
+    endpoint: string
+    token: string
+    extra: string
+  }
+}
+
+export interface KbHistoryRecord {
+  version: number
+  prevContent: string
+  updatedBy: string
+  time: string
+  syncedTo: string
+}
+
+export interface WorkbenchState {
+  spaceId: string
+  spaces: Record<string, TeamSpace>
+  activePreset: AutonomyPreset
+  policyMatrix: PolicyMatrix
+  guardrails: GuardrailsConfig
+  scanner: {
+    enabled: boolean
+    intervalSec: number
+    rules: string
+    lastSyncTime: string
+    feed: ScannerFeedItem[]
+  }
+  autopilotRuns: AutopilotRun[]
+  workItems: WorkItem[]
+  approvals: ApprovalItem[]
+  inlineComments: InlineComment[]
+  releasePlans: ReleasePlan[]
+  selectedPoolIds: string[]
+  workflows: Record<string, WorkflowDefinition>
+  plugins: PluginConfigItem[]
+  activeKbProvider: string
+  kbHistory: Record<string, KbHistoryRecord>
+  agentProfiles: CliAgentProfile[]
+}
+
+export interface AgentOutputEvent {
+  runId: string
+  itemId: string
+  stream: 'stdout' | 'stderr' | 'system'
+  text: string
+  timestamp: string
+}
+
+export interface AgentExitEvent {
+  runId: string
+  itemId: string
+  exitCode: number | null
+}
+
+export interface DeployExecutionResult {
+  ok: boolean
+  adapter: string
+  env: string
+  logs: string[]
+  error?: string
+}

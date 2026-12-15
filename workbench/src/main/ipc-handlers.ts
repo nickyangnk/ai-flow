@@ -1,0 +1,140 @@
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import type {
+  CliAgentProfile,
+  GuardrailsConfig,
+  WorkbenchState,
+  WorkflowDefinition
+} from '../shared/types'
+import {
+  detectCliAgents,
+  getActiveRunIds,
+  runWorktreeCommand,
+  startCliAgentRun,
+  stopCliAgentRun
+} from './services/agent-runner'
+import type { LocalStateStore } from './services/db-store'
+import { executeDeployAdapter } from './services/deploy-service'
+import {
+  createGitReleaseTag,
+  createGitWorktree,
+  getWorktreeDiff,
+  removeGitWorktree,
+  verifyGitRepo
+} from './services/git-worktree'
+import {
+  applyKbConflictUpdate,
+  listKbFiles,
+  parseWorkflowYaml,
+  readKbFile,
+  serializeWorkflowYaml,
+  writeKbFile
+} from './services/kb-service'
+
+export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () => BrowserWindow | null): void {
+  // State persistence
+  ipcMain.handle('state:load', () => store.load())
+  ipcMain.handle('state:save', (_e, next: WorkbenchState) => store.save(next))
+  ipcMain.handle('state:reset', () => store.reset())
+
+  // Native folder picker for binding real local Git repos or KB dirs
+  ipcMain.handle('dialog:pickDirectory', async () => {
+    const win = getMainWindow()
+    const res = win
+      ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+      : await dialog.showOpenDialog({ properties: ['openDirectory'] })
+    return res.canceled ? null : res.filePaths[0] || null
+  })
+
+  ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {
+    return shell.openPath(targetPath)
+  })
+
+  // Local CLI Agent detection & execution
+  ipcMain.handle('agents:detect', async (_e, profiles: CliAgentProfile[]) => {
+    return detectCliAgents(profiles)
+  })
+
+  ipcMain.handle('agents:active', () => getActiveRunIds())
+
+  ipcMain.handle(
+    'agents:start',
+    (
+      _e,
+      params: { runId: string; itemId: string; profile: CliAgentProfile; cwd: string; prompt: string }
+    ) => {
+      return startCliAgentRun({
+        ...params,
+        onOutput: (evt) => {
+          getMainWindow()?.webContents.send('agents:output', evt)
+        },
+        onExit: (evt) => {
+          getMainWindow()?.webContents.send('agents:exit', evt)
+        }
+      })
+    }
+  )
+
+  ipcMain.handle('agents:stop', (_e, runId: string) => stopCliAgentRun(runId))
+
+  ipcMain.handle('agents:execShell', async (_e, cwd: string, command: string) => {
+    return runWorktreeCommand(cwd, command)
+  })
+
+  // Git Worktree & Diff & Release Tag
+  ipcMain.handle('git:verifyRepo', async (_e, repoPath: string) => verifyGitRepo(repoPath))
+  ipcMain.handle(
+    'git:createWorktree',
+    async (_e, params: { repoPath: string; branchName: string; worktreePath: string }) =>
+      createGitWorktree(params)
+  )
+  ipcMain.handle('git:removeWorktree', async (_e, repoPath: string, worktreePath: string) =>
+    removeGitWorktree(repoPath, worktreePath)
+  )
+  ipcMain.handle('git:getWorktreeDiff', async (_e, worktreePath: string) =>
+    getWorktreeDiff(worktreePath)
+  )
+  ipcMain.handle(
+    'git:createReleaseTag',
+    async (_e, params: { repoPath: string; tagName: string; message: string }) =>
+      createGitReleaseTag(params)
+  )
+
+  // Local .kb/ Knowledge Base & Real YAML Workflows
+  ipcMain.handle('kb:list', (_e, kbRootPath: string, spaceId: string) =>
+    listKbFiles(kbRootPath, spaceId)
+  )
+  ipcMain.handle('kb:read', (_e, kbRootPath: string, relPath: string) =>
+    readKbFile(kbRootPath, relPath)
+  )
+  ipcMain.handle('kb:write', (_e, kbRootPath: string, relPath: string, content: string) =>
+    writeKbFile(kbRootPath, relPath, content)
+  )
+  ipcMain.handle(
+    'kb:applyConflictUpdate',
+    (_e, kbRootPath: string, relPath: string, newContent: string) =>
+      applyKbConflictUpdate(kbRootPath, relPath, newContent)
+  )
+
+  ipcMain.handle(
+    'workflow:serializeYaml',
+    (_e, wf: WorkflowDefinition, guardrails: GuardrailsConfig) =>
+      serializeWorkflowYaml(wf, guardrails)
+  )
+  ipcMain.handle('workflow:parseYaml', (_e, yamlText: string) => parseWorkflowYaml(yamlText))
+
+  // Deploy Adapters (Webhook & Local Shell)
+  ipcMain.handle(
+    'deploy:execute',
+    async (
+      _e,
+      params: {
+        adapterId: string
+        env: string
+        endpoint: string
+        token?: string
+        cwd?: string
+        payload: Record<string, unknown>
+      }
+    ) => executeDeployAdapter(params)
+  )
+}
