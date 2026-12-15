@@ -265,8 +265,13 @@ export interface AgentDetectionResult {
   name: string
   command: string
   installed: boolean
+  runnable?: boolean
+  statusLabel?: string
+  discoverySource?: string
   resolvedPath?: string
+  runtimeExecutable?: string
   version?: string
+  hint?: string
 }
 
 export interface PluginConfigItem {

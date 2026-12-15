@@ -145,15 +145,22 @@ export function PluginsView(props: PluginsViewProps): React.JSX.Element {
                           <span className="mono text-[var(--muted-foreground)]">{p.command}</span>
                         </div>
                         <div className="text-[var(--muted-foreground)] truncate mt-0.5">
-                          {det?.installed ? det.resolvedPath : p.roleHint}
+                          {det?.resolvedPath || p.roleHint}
                         </div>
+                        {det?.hint && (
+                          <div className="text-[11px] text-[var(--warning)] mt-0.5">{det.hint}</div>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 px-2 py-0.5 rounded border ${
-                          det?.installed ? 'tint-success' : 'tint-muted'
+                          det?.runnable
+                            ? 'tint-success'
+                            : det?.installed
+                              ? 'tint-warning'
+                              : 'tint-muted'
                         }`}
                       >
-                        {det?.installed ? `✓ ${det.version || '已安装'}` : '未在 PATH 检测到'}
+                        {det?.statusLabel || (det?.installed ? `✓ ${det.version || '已安装'}` : '未检测到')}
                       </span>
                     </div>
                   )

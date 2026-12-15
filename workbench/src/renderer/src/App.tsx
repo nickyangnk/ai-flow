@@ -1676,7 +1676,7 @@ export function App(): React.JSX.Element {
               <span>AI 引擎</span>
               <span className="mono text-[var(--primary)]">
                 {state.aiEngine.defaultMode === 'api' ? 'LLM API' : 'CLI Agent'} ·{' '}
-                {detectedAgents.filter((a) => a.installed).length}/{state.agentProfiles.length}
+                {detectedAgents.filter((a) => a.runnable ?? a.installed).length}/{state.agentProfiles.length}
               </span>
             </button>
           </div>
@@ -1932,9 +1932,22 @@ export function App(): React.JSX.Element {
               onDetectAgents={() => void handleDetectAgents()}
               onSmokeTestAgent={async (profile) => {
                 if (!hasApi()) {
-                  return { ok: false, error: '需在 Electron 桌面端内运行冒烟测试' }
+                  return { ok: false, error: '需在 Electron 桌面端内运行探测' }
                 }
                 return window.orcaFlow.agents.smokeTest(profile)
+              }}
+              onLiveTestAgent={async (profile) => {
+                if (!hasApi()) {
+                  return {
+                    ok: false,
+                    latencyMs: 0,
+                    exitCode: -1,
+                    output: '',
+                    error: '需在 Electron 桌面端内运行真实对话试跑'
+                  }
+                }
+                const cwd = curSpace.repos.find((r) => r.localPath)?.localPath || curSpace.kbPath
+                return window.orcaFlow.agents.liveTest(profile, cwd)
               }}
               onAddCustomAgent={handleAddCustomAgent}
               onUpdateCliAgent={(profile) => {

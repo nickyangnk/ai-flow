@@ -44,6 +44,17 @@ const orcaFlowApi = {
       profile: CliAgentProfile
     ): Promise<{ ok: boolean; resolvedPath?: string; version?: string; error?: string }> =>
       ipcRenderer.invoke('agents:smokeTest', profile),
+    liveTest: (
+      profile: CliAgentProfile,
+      cwd: string
+    ): Promise<{
+      ok: boolean
+      latencyMs: number
+      exitCode: number | null
+      output: string
+      resolvedPath?: string
+      error?: string
+    }> => ipcRenderer.invoke('agents:liveTest', profile, cwd),
     active: (): Promise<string[]> => ipcRenderer.invoke('agents:active'),
     start: (params: {
       runId: string

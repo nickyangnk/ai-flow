@@ -98,13 +98,24 @@ export class LocalStateStore {
     if (s && sp && rt && sp.spaces && Object.keys(sp.spaces).length > 0) {
       const base = createCleanState(this.defaultKbBaseDir)
       const existingProfiles = Array.isArray(s.agentProfiles) ? s.agentProfiles : []
-      const dshDefault = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'deepseek-harness')
-      const mergedProfiles =
-        existingProfiles.length > 0
-          ? dshDefault && !existingProfiles.some((p) => p.id === 'deepseek-harness')
-            ? [dshDefault, ...existingProfiles]
-            : existingProfiles
-          : [...DEFAULT_AGENT_PROFILES]
+      const byId = new Map(existingProfiles.map((p) => [p.id, p]))
+      // Ensure all built-in auto-discoverable agents are present and migrate old hardcoded dsh path
+      const builtinIds = new Set(DEFAULT_AGENT_PROFILES.map((p) => p.id))
+      const mergedProfiles = [
+        ...DEFAULT_AGENT_PROFILES.map((def) => {
+          const saved = byId.get(def.id)
+          if (!saved) return { ...def }
+          if (
+            def.id === 'deepseek-harness' &&
+            saved.command.toLowerCase().endsWith('\\dsh.cmd') &&
+            !saved.isCustom
+          ) {
+            return { ...saved, command: 'auto' }
+          }
+          return saved
+        }),
+        ...existingProfiles.filter((p) => !builtinIds.has(p.id))
+      ]
 
       const merged: WorkbenchState = {
         ...base,

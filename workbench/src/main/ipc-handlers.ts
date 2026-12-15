@@ -9,6 +9,7 @@ import type {
 import {
   detectCliAgents,
   getActiveRunIds,
+  liveTestCliAgent,
   runWorktreeCommand,
   smokeTestCliAgent,
   startCliAgentRun,
@@ -85,6 +86,9 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
   })
   ipcMain.handle('agents:smokeTest', async (_e, profile: CliAgentProfile) => {
     return smokeTestCliAgent(profile, resolveAutoEnv())
+  })
+  ipcMain.handle('agents:liveTest', async (_e, profile: CliAgentProfile, cwd: string) => {
+    return liveTestCliAgent(profile, cwd, resolveAutoEnv())
   })
 
   // LLM API Provider real connectivity test

@@ -49,12 +49,28 @@ export const PRESET_MATRICES: Record<Exclude<AutonomyPreset, 'CUSTOM'>, PolicyMa
 export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
   {
     id: 'deepseek-harness',
-    name: 'DeepSeek Harness (本地 dsh)',
-    command: 'D:\\app\\deepseek\\resources\\runtime\\cli\\bin\\dsh.cmd',
+    name: 'DeepSeek Harness (dsh)',
+    command: 'auto',
     argsTemplate: ['--profile', 'headless', '--approval-policy', 'never', '-'],
     stdinPrompt: true,
     extraDirsFlag: '--add-dir',
-    roleHint: '本机 DeepSeek Harness Headless Agent（支持 stdin 传参 & Worktree --add-dir）'
+    roleHint: 'DeepSeek Harness 官方无头 CLI（自动探测注册表/PATH，支持 Worktree --add-dir）'
+  },
+  {
+    id: 'workbuddy-codebuddy',
+    name: 'WorkBuddy / CodeBuddy CLI',
+    command: 'auto',
+    argsTemplate: ['-p', '--permission-mode', 'acceptEdits'],
+    stdinPrompt: true,
+    extraDirsFlag: '--add-dir',
+    roleHint: '腾讯 WorkBuddy / CodeBuddy 终端 Agent（支持多模型、stdin 传参 & --add-dir）'
+  },
+  {
+    id: 'antigravity-agy',
+    name: 'Antigravity (agy)',
+    command: 'auto',
+    argsTemplate: ['-p', '{prompt}'],
+    roleHint: 'Google Antigravity CLI（自动识别 agy CLI 与 Antigravity 桌面端）'
   },
   {
     id: 'claude-code',

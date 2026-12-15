@@ -28,6 +28,14 @@ interface SettingsViewProps {
   onSmokeTestAgent: (
     profile: CliAgentProfile
   ) => Promise<{ ok: boolean; resolvedPath?: string; version?: string; error?: string }>
+  onLiveTestAgent: (profile: CliAgentProfile) => Promise<{
+    ok: boolean
+    latencyMs: number
+    exitCode: number | null
+    output: string
+    resolvedPath?: string
+    error?: string
+  }>
   onAddCustomAgent: (profile: CliAgentProfile) => void
   onUpdateCliAgent: (profile: CliAgentProfile) => void
   onPickExecutable: () => Promise<string | null>
@@ -135,14 +143,32 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
   }
 
   const runCliTest = async (p: CliAgentProfile): Promise<void> => {
-    setCliTestResult((prev) => ({ ...prev, [p.id]: { testing: true, msg: '探测中...' } }))
+    setCliTestResult((prev) => ({ ...prev, [p.id]: { testing: true, msg: '正在探测版本与路径...' } }))
     const res = await props.onSmokeTestAgent(p)
     setCliTestResult((prev) => ({
       ...prev,
       [p.id]: {
         testing: false,
         ok: res.ok,
-        msg: res.ok ? `可用：${res.version} (${res.resolvedPath})` : res.error || '未检测到'
+        msg: res.ok ? `版本探测通过：${res.version} (${res.resolvedPath})` : res.error || '未检测到'
+      }
+    }))
+  }
+
+  const runCliLiveTest = async (p: CliAgentProfile): Promise<void> => {
+    setCliTestResult((prev) => ({
+      ...prev,
+      [p.id]: { testing: true, msg: '正在发送真实测试指令 (ORCAFLOW_PING_OK)，请等待模型响应...' }
+    }))
+    const res = await props.onLiveTestAgent(p)
+    setCliTestResult((prev) => ({
+      ...prev,
+      [p.id]: {
+        testing: false,
+        ok: res.ok,
+        msg: res.ok
+          ? `真实对话成功 (${res.latencyMs}ms)：${res.output || 'exit 0'}`
+          : `真实对话未通过 (${res.latencyMs}ms, exit=${res.exitCode})：${res.error || res.output}`
       }
     }))
   }
@@ -610,11 +636,20 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                             <span className="font-semibold">{p.name}</span>
                             <span
                               className={`px-1.5 py-0.5 rounded border text-[11px] ${
-                                det?.installed ? 'tint-success' : 'tint-muted'
+                                det?.runnable
+                                  ? 'tint-success'
+                                  : det?.installed
+                                    ? 'tint-warning'
+                                    : 'tint-muted'
                               }`}
                             >
-                              {det?.installed ? `已安装 · ${det.version || 'OK'}` : '未检测到'}
+                              {det?.statusLabel || (det?.installed ? `已安装 · ${det.version || 'OK'}` : '未检测到')}
                             </span>
+                            {det?.discoverySource && (
+                              <span className="px-1.5 py-0.5 rounded border tint-muted text-[10px]">
+                                来源: {det.discoverySource}
+                              </span>
+                            )}
                             {p.stdinPrompt && (
                               <span className="px-1.5 py-0.5 rounded border tint-primary text-[10px]">
                                 stdin 传参
@@ -629,15 +664,27 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                           <div className="mono text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">
                             {det?.resolvedPath || p.command} {p.argsTemplate.join(' ')}
                           </div>
+                          {det?.hint && (
+                            <div className="text-[11px] text-[var(--warning)] mt-1">{det.hint}</div>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5 select-none">
                           <button
                             disabled={ct?.testing}
                             onClick={() => void runCliTest(p)}
-                            className="px-2.5 py-1 rounded border tint-primary cursor-pointer"
+                            className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer disabled:opacity-50"
                           >
-                            {ct?.testing ? '测试中...' : '冒烟测试'}
+                            版本探测
                           </button>
+                          {det?.runnable && (
+                            <button
+                              disabled={ct?.testing}
+                              onClick={() => void runCliLiveTest(p)}
+                              className="px-2.5 py-1 rounded border tint-primary font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              {ct?.testing ? '试跑中...' : '▶ 真实对话试跑'}
+                            </button>
+                          )}
                           <button
                             onClick={() => {
                               if (isEditingThis) {

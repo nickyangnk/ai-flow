@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createInitialState, DEFAULT_AGENT_PROFILES } from '../../../shared/seed'
+import { discoverAgentBinary } from '../agent-discovery'
 import { buildCliArgs, resolveCliCommandPath } from '../agent-runner'
 import { LocalStateStore } from '../db-store'
 import { inferRemoteType, parseUnifiedDiff } from '../git-worktree'
@@ -179,6 +180,43 @@ describe('DeepSeek Harness (dsh) CLI runner helpers', () => {
   })
 
   it('keeps unknown command names untouched when resolving CLI path', () => {
-    expect(resolveCliCommandPath('claude')).toBe('claude')
+    expect(resolveCliCommandPath('claude').resolvedPath).toBe('claude')
+  })
+
+  it('auto-discovers DeepSeek Harness from registry installLocation without hardcoded paths', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orcaflow-dsh-reg-'))
+    tempDirs.push(dir)
+    const dshCmd = join(dir, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd')
+    mkdirSync(join(dir, 'resources', 'runtime', 'cli', 'bin'), { recursive: true })
+    writeFileSync(dshCmd, '@echo off', 'utf8')
+
+    const dsh = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'deepseek-harness')!
+    expect(dsh.command).toBe('auto')
+    const found = discoverAgentBinary(dsh, {
+      searchDirs: [],
+      registryApps: [{ displayName: 'DeepSeek Harness', installLocation: dir, displayVersion: '0.2.2' }]
+    })
+    expect(found.installed).toBe(true)
+    expect(found.runnable).toBe(true)
+    expect(found.resolvedPath).toBe(dshCmd)
+    expect(found.discoverySource).toBe('Windows 注册表')
+  })
+
+  it('auto-discovers WorkBuddy bundled CodeBuddy CLI and attaches node runtime', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orcaflow-wb-reg-'))
+    tempDirs.push(dir)
+    const cbBin = join(dir, 'resources', 'app.asar.unpacked', 'cli', 'bin', 'codebuddy')
+    mkdirSync(join(dir, 'resources', 'app.asar.unpacked', 'cli', 'bin'), { recursive: true })
+    writeFileSync(cbBin, '#!/usr/bin/env node', 'utf8')
+
+    const wb = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'workbuddy-codebuddy')!
+    const found = discoverAgentBinary(wb, {
+      searchDirs: [],
+      registryApps: [{ displayName: 'WorkBuddy', installLocation: dir, displayVersion: '2.94.2' }]
+    })
+    expect(found.installed).toBe(true)
+    expect(found.runnable).toBe(true)
+    expect(found.runtimeExecutable).toBe('node')
+    expect(found.resolvedPath).toBe(cbBin)
   })
 })
