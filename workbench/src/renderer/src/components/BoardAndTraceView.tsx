@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
-import type { AgentOutputEvent, WorkbenchState, WorkItemType } from '@shared/types'
+import type { AgentDetectionResult, AgentOutputEvent, WorkbenchState, WorkItemType } from '@shared/types'
 import { ENV_META, PIPELINE_STAGES, TYPE_META } from './ui-meta'
+import { XtermPanel } from './XtermPanel'
 
 interface BoardViewProps {
   state: WorkbenchState
@@ -253,6 +254,7 @@ interface TraceViewProps {
   itemId: string
   initialTab: string
   backLabel: string
+  detectedAgents: AgentDetectionResult[]
   agentLogs: AgentOutputEvent[]
   activeRunIds: string[]
   onBack: () => void
@@ -478,26 +480,44 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
         )}
 
         {tab === 'terminal' && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden flex flex-col mono text-xs">
-            <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--sidebar)] flex justify-between items-center select-none">
-              <span>
-                Orca 终端 · {it.id} ({it.subtasks[0]?.worktree})
-              </span>
-              <div className="flex items-center gap-2">
-                {runIdForItem && (
-                  <button
-                    onClick={() => props.onStopCliAgent(runIdForItem)}
-                    className="px-2 py-0.5 rounded border tint-error cursor-pointer"
-                  >
-                    停止进程
-                  </button>
-                )}
-                <span className={isEsc ? 'text-[var(--error)]' : 'text-[var(--success)]'}>
-                  ● {runIdForItem ? 'CLI Agent 运行中' : isEsc ? '已熔断暂停' : '本机 Shell 就绪'}
-                </span>
+          <div className="space-y-4">
+            <XtermPanel
+              sessionId={`trace-${it.id}`}
+              cwd={
+                (it.subtasks[0]?.worktree && !it.subtasks[0].worktree.startsWith('.worktrees/')
+                  ? it.subtasks[0].worktree
+                  : it.subtasks[0]?.repoPath) ||
+                state.spaces[state.spaceId]?.kbPath ||
+                '.'
+              }
+              extraDirs={[
+                state.spaces[state.spaceId]?.kbPath || '',
+                it.subtasks[0]?.repoPath ? `${it.subtasks[0].repoPath}/.git` : ''
+              ].filter(Boolean)}
+              agentProfiles={state.agentProfiles}
+              detectedAgents={props.detectedAgents}
+              defaultPrompt={agentPrompt}
+              heightClass="h-[420px]"
+            />
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden flex flex-col mono text-xs">
+              <div className="px-4 py-2 border-b border-[var(--border)] bg-[var(--sidebar)] flex justify-between items-center select-none">
+                <span>非交互式后台 Agent 日志 · {it.id}</span>
+                <div className="flex items-center gap-2">
+                  {runIdForItem && (
+                    <button
+                      onClick={() => props.onStopCliAgent(runIdForItem)}
+                      className="px-2 py-0.5 rounded border tint-error cursor-pointer"
+                    >
+                      停止进程
+                    </button>
+                  )}
+                  <span className={isEsc ? 'text-[var(--error)]' : 'text-[var(--success)]'}>
+                    ● {runIdForItem ? 'CLI Agent 运行中' : isEsc ? '已熔断暂停' : '空闲'}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="p-5 space-y-1.5 leading-relaxed max-h-80 overflow-y-auto whitespace-pre-wrap">
+              <div className="p-4 space-y-1.5 leading-relaxed max-h-52 overflow-y-auto whitespace-pre-wrap">
               {itemLogs.length > 0 ? (
                 itemLogs.map((l, idx) => (
                   <div
@@ -545,6 +565,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 className="flex-1 bg-transparent border-0 outline-none text-[var(--foreground)]"
               />
             </div>
+          </div>
           </div>
         )}
 

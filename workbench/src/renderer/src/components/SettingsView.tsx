@@ -10,6 +10,7 @@ import type {
   TeamSpace,
   WorkbenchState
 } from '@shared/types'
+import { XtermPanel } from './XtermPanel'
 
 interface SettingsViewProps {
   state: WorkbenchState
@@ -823,6 +824,24 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                   )
                 })}
               </div>
+            </div>
+
+            {/* Orca-Style Embedded Interactive Agent Terminal Sandbox */}
+            <div className="p-5 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+              <div>
+                <div className="font-semibold text-sm">Orca 式内嵌交互终端（ConPTY + xterm.js）</div>
+                <div className="text-[var(--muted-foreground)] mt-0.5">
+                  直接在此启动任意已探测的交互式 Agent TUI（如 WorkBuddy / CodeBuddy、Claude、Codex、DeepSeek Harness）或 PowerShell——支持直接打字、登录认证、切换模型与随时人工接管。
+                </div>
+              </div>
+              <XtermPanel
+                sessionId="settings-sandbox"
+                cwd={curSpace.repos.find((r) => r.localPath)?.localPath || curSpace.kbPath}
+                extraDirs={[curSpace.kbPath]}
+                agentProfiles={state.agentProfiles}
+                detectedAgents={detectedAgents}
+                heightClass="h-[380px]"
+              />
             </div>
           </div>
         )}

@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { registerIpcHandlers } from './ipc-handlers'
 import { LocalStateStore } from './services/db-store'
+import { killAllPtySessions } from './services/pty-service'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -65,6 +66,10 @@ app
   .catch((err) => {
     console.error('[OrcaFlow] Startup error:', err)
   })
+
+app.on('before-quit', () => {
+  killAllPtySessions()
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

@@ -248,16 +248,48 @@ export interface GuardrailsConfig {
   kbConflictStop: boolean
 }
 
+export type PromptInjectionMode = 'argv' | 'flag-prompt-interactive' | 'stdin-after-start'
+
 export interface CliAgentProfile {
   id: string
   name: string
   command: string
   argsTemplate: string[]
+  interactiveArgs?: string[]
+  promptInjectionMode?: PromptInjectionMode
+  argvPromptSeparator?: string
+  interactiveReadyDelayMs?: number
   roleHint: string
   stdinPrompt?: boolean
   extraDirsFlag?: string
   env?: Record<string, string>
   isCustom?: boolean
+}
+
+export type PtySessionState = 'starting' | 'working' | 'idle' | 'exited'
+
+export interface PtySessionInfo {
+  sessionId: string
+  label: string
+  cwd: string
+  mode: 'shell' | 'agent_tui'
+  agentId?: string
+  state: PtySessionState
+}
+
+export interface PtyDataEvent {
+  sessionId: string
+  data: string
+}
+
+export interface PtyStatusEvent {
+  sessionId: string
+  state: PtySessionState
+}
+
+export interface PtyExitEvent {
+  sessionId: string
+  exitCode: number
 }
 
 export interface AgentDetectionResult {

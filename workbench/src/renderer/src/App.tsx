@@ -1782,6 +1782,7 @@ export function App(): React.JSX.Element {
               itemId={traceItemId}
               initialTab={traceInitTab}
               backLabel={prevView === 'inbox' ? '待我处理' : prevView === 'autopilot' ? 'AI 自治中控台' : '全景看板'}
+              detectedAgents={detectedAgents}
               agentLogs={agentLogs}
               activeRunIds={activeRunIds}
               onBack={() => setView(prevView)}

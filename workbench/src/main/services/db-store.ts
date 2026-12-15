@@ -105,14 +105,21 @@ export class LocalStateStore {
         ...DEFAULT_AGENT_PROFILES.map((def) => {
           const saved = byId.get(def.id)
           if (!saved) return { ...def }
-          if (
+          const nextCmd =
             def.id === 'deepseek-harness' &&
             saved.command.toLowerCase().endsWith('\\dsh.cmd') &&
             !saved.isCustom
-          ) {
-            return { ...saved, command: 'auto' }
+              ? 'auto'
+              : saved.command
+          return {
+            ...def,
+            ...saved,
+            command: nextCmd,
+            interactiveArgs: saved.interactiveArgs ?? def.interactiveArgs,
+            promptInjectionMode: saved.promptInjectionMode ?? def.promptInjectionMode,
+            argvPromptSeparator: saved.argvPromptSeparator ?? def.argvPromptSeparator,
+            interactiveReadyDelayMs: saved.interactiveReadyDelayMs ?? def.interactiveReadyDelayMs
           }
-          return saved
         }),
         ...existingProfiles.filter((p) => !builtinIds.has(p.id))
       ]

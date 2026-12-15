@@ -6,6 +6,7 @@ import { createInitialState, DEFAULT_AGENT_PROFILES } from '../../../shared/seed
 import { discoverAgentBinary } from '../agent-discovery'
 import { buildCliArgs, resolveCliCommandPath } from '../agent-runner'
 import { LocalStateStore } from '../db-store'
+import { buildInteractiveLaunchArgs, parseOscAgentState } from '../pty-service'
 import { inferRemoteType, parseUnifiedDiff } from '../git-worktree'
 import {
   applyKbConflictUpdate,
@@ -218,5 +219,31 @@ describe('DeepSeek Harness (dsh) CLI runner helpers', () => {
     expect(found.runnable).toBe(true)
     expect(found.runtimeExecutable).toBe('node')
     expect(found.resolvedPath).toBe(cbBin)
+  })
+})
+
+describe('Orca-style PTY interactive launch & OSC status parsing', () => {
+  it('parses OSC 7501 working/idle states', () => {
+    expect(parseOscAgentState('\x1b]7501;state=working:app=dsh-tui\x07')).toBe('working')
+    expect(parseOscAgentState('\x1b]7501;state=idle:app=codebuddy\x07')).toBe('idle')
+    expect(parseOscAgentState('plain output')).toBeNull()
+  })
+
+  it('respects argv separator, flag-prompt-interactive, and stdin-after-start modes', () => {
+    const claude = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'claude-code')!
+    expect(buildInteractiveLaunchArgs(claude, 'fix bug')).toEqual({
+      args: ['--', 'fix bug']
+    })
+
+    const agy = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'antigravity-agy')!
+    expect(buildInteractiveLaunchArgs(agy, 'review diff')).toEqual({
+      args: ['-i', 'review diff']
+    })
+
+    const opencode = DEFAULT_AGENT_PROFILES.find((p) => p.id === 'opencode')!
+    expect(buildInteractiveLaunchArgs(opencode, 'run tests')).toEqual({
+      args: [],
+      deferStdinPrompt: 'run tests'
+    })
   })
 })

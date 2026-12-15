@@ -8,6 +8,10 @@ import type {
   DiffFile,
   GuardrailsConfig,
   LlmApiProvider,
+  PtyDataEvent,
+  PtyExitEvent,
+  PtySessionInfo,
+  PtyStatusEvent,
   RepoRemoteType,
   StorageSummary,
   WorkbenchState,
@@ -79,6 +83,42 @@ const orcaFlowApi = {
       const listener = (_e: Electron.IpcRendererEvent, evt: AgentExitEvent): void => cb(evt)
       ipcRenderer.on('agents:exit', listener)
       return () => ipcRenderer.removeListener('agents:exit', listener)
+    }
+  },
+  pty: {
+    start: (params: {
+      sessionId: string
+      cwd: string
+      cols?: number
+      rows?: number
+      mode: 'shell' | 'agent_tui'
+      profile?: CliAgentProfile
+      initialPrompt?: string
+      extraDirs?: string[]
+    }): Promise<{ ok: boolean; info?: PtySessionInfo; error?: string }> =>
+      ipcRenderer.invoke('pty:start', params),
+    write: (sessionId: string, data: string): Promise<boolean> =>
+      ipcRenderer.invoke('pty:write', sessionId, data),
+    resize: (sessionId: string, cols: number, rows: number): Promise<boolean> =>
+      ipcRenderer.invoke('pty:resize', sessionId, cols, rows),
+    kill: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('pty:kill', sessionId),
+    list: (): Promise<PtySessionInfo[]> => ipcRenderer.invoke('pty:list'),
+    snapshot: (sessionId: string): Promise<{ info: PtySessionInfo | null; buffer: string }> =>
+      ipcRenderer.invoke('pty:snapshot', sessionId),
+    onData: (cb: (evt: PtyDataEvent) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, evt: PtyDataEvent): void => cb(evt)
+      ipcRenderer.on('pty:data', listener)
+      return () => ipcRenderer.removeListener('pty:data', listener)
+    },
+    onStatus: (cb: (evt: PtyStatusEvent) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, evt: PtyStatusEvent): void => cb(evt)
+      ipcRenderer.on('pty:status', listener)
+      return () => ipcRenderer.removeListener('pty:status', listener)
+    },
+    onExit: (cb: (evt: PtyExitEvent) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, evt: PtyExitEvent): void => cb(evt)
+      ipcRenderer.on('pty:exit', listener)
+      return () => ipcRenderer.removeListener('pty:exit', listener)
     }
   },
   git: {

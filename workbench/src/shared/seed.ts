@@ -52,31 +52,40 @@ export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
     name: 'DeepSeek Harness (dsh)',
     command: 'auto',
     argsTemplate: ['--profile', 'headless', '--approval-policy', 'never', '-'],
+    interactiveArgs: ['--profile', 'headless', '--approval-policy', 'ask'],
+    promptInjectionMode: 'argv',
     stdinPrompt: true,
     extraDirsFlag: '--add-dir',
-    roleHint: 'DeepSeek Harness 官方无头 CLI（自动探测注册表/PATH，支持 Worktree --add-dir）'
+    roleHint: 'DeepSeek Harness 官方 CLI（自动探测注册表/PATH，支持 Worktree --add-dir）'
   },
   {
     id: 'workbuddy-codebuddy',
     name: 'WorkBuddy / CodeBuddy CLI',
     command: 'auto',
     argsTemplate: ['-p', '--permission-mode', 'acceptEdits'],
+    interactiveArgs: [],
+    promptInjectionMode: 'argv',
     stdinPrompt: true,
     extraDirsFlag: '--add-dir',
-    roleHint: '腾讯 WorkBuddy / CodeBuddy 终端 Agent（支持多模型、stdin 传参 & --add-dir）'
+    roleHint: '腾讯 WorkBuddy / CodeBuddy 终端 Agent（支持交互式 TUI 登录与非交互编码）'
   },
   {
     id: 'antigravity-agy',
     name: 'Antigravity (agy)',
     command: 'auto',
     argsTemplate: ['-p', '{prompt}'],
-    roleHint: 'Google Antigravity CLI（自动识别 agy CLI 与 Antigravity 桌面端）'
+    interactiveArgs: [],
+    promptInjectionMode: 'flag-prompt-interactive',
+    roleHint: 'Google Antigravity CLI（参考 Orca 交互式接入，自动识别 agy CLI 与桌面端）'
   },
   {
     id: 'claude-code',
     name: 'Claude Code',
     command: 'claude',
     argsTemplate: ['-p', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'argv',
+    argvPromptSeparator: '--',
     roleHint: '架构分析 / 异构代码审查 / 复杂缺陷定位'
   },
   {
@@ -84,6 +93,9 @@ export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
     name: 'OpenAI Codex CLI',
     command: 'codex',
     argsTemplate: ['exec', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'argv',
+    argvPromptSeparator: '--',
     roleHint: '隔离 Worktree 并行编码 / 单测生成'
   },
   {
@@ -91,6 +103,8 @@ export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
     name: 'Gemini CLI',
     command: 'gemini',
     argsTemplate: ['-p', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'flag-prompt-interactive',
     roleHint: '大上下文代码库阅读 / 知识库对齐'
   },
   {
@@ -98,7 +112,39 @@ export const DEFAULT_AGENT_PROFILES: CliAgentProfile[] = [
     name: 'OpenCode CLI',
     command: 'opencode',
     argsTemplate: ['run', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'stdin-after-start',
+    interactiveReadyDelayMs: 2200,
     roleHint: '多模型开源本地编码 Agent'
+  },
+  {
+    id: 'qwen-code',
+    name: 'Qwen Code CLI',
+    command: 'qwen',
+    argsTemplate: ['-p', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'stdin-after-start',
+    interactiveReadyDelayMs: 1800,
+    roleHint: '通义千问开源本地终端编码 Agent'
+  },
+  {
+    id: 'cursor-agent',
+    name: 'Cursor Agent CLI',
+    command: 'cursor-agent',
+    argsTemplate: ['-p', '{prompt}'],
+    interactiveArgs: [],
+    promptInjectionMode: 'argv',
+    roleHint: 'Cursor 命令行编码 Agent（需安装 cursor-agent）'
+  },
+  {
+    id: 'aider',
+    name: 'Aider CLI',
+    command: 'aider',
+    argsTemplate: ['--message', '{prompt}', '--yes'],
+    interactiveArgs: [],
+    promptInjectionMode: 'stdin-after-start',
+    interactiveReadyDelayMs: 1800,
+    roleHint: '开源 Git 结对编程终端 Agent'
   }
 ]
 

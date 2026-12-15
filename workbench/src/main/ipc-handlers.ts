@@ -19,6 +19,14 @@ import type { LocalStateStore } from './services/db-store'
 import { executeDeployAdapter } from './services/deploy-service'
 import { testLlmConnection } from './services/llm-client'
 import {
+  getPtySnapshot,
+  killPtySession,
+  listPtySessions,
+  resizePtySession,
+  startPtySession,
+  writePtySession
+} from './services/pty-service'
+import {
   createGitReleaseTag,
   createGitWorktree,
   getWorktreeDiff,
@@ -129,6 +137,39 @@ export function registerIpcHandlers(store: LocalStateStore, getMainWindow: () =>
   ipcMain.handle('agents:execShell', async (_e, cwd: string, command: string) => {
     return runWorktreeCommand(cwd, command)
   })
+
+  // Orca-style Interactive PTY Terminal Sessions (ConPTY / xterm.js)
+  ipcMain.handle(
+    'pty:start',
+    async (
+      _e,
+      params: {
+        sessionId: string
+        cwd: string
+        cols?: number
+        rows?: number
+        mode: 'shell' | 'agent_tui'
+        profile?: CliAgentProfile
+        initialPrompt?: string
+        extraDirs?: string[]
+      }
+    ) => {
+      return startPtySession({
+        ...params,
+        extraEnv: resolveAutoEnv(),
+        onData: (evt) => getMainWindow()?.webContents.send('pty:data', evt),
+        onStatus: (evt) => getMainWindow()?.webContents.send('pty:status', evt),
+        onExit: (evt) => getMainWindow()?.webContents.send('pty:exit', evt)
+      })
+    }
+  )
+  ipcMain.handle('pty:write', (_e, sessionId: string, data: string) => writePtySession(sessionId, data))
+  ipcMain.handle('pty:resize', (_e, sessionId: string, cols: number, rows: number) =>
+    resizePtySession(sessionId, cols, rows)
+  )
+  ipcMain.handle('pty:kill', (_e, sessionId: string) => killPtySession(sessionId))
+  ipcMain.handle('pty:list', () => listPtySessions())
+  ipcMain.handle('pty:snapshot', (_e, sessionId: string) => getPtySnapshot(sessionId))
 
   // Git Worktree & Diff & Release Tag
   ipcMain.handle('git:verifyRepo', async (_e, repoPath: string) => verifyGitRepo(repoPath))
