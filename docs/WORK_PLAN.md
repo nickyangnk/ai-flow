@@ -1,0 +1,130 @@
+# OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
+
+> **用途**：本文件是 `ai-flow`（OrcaFlow）项目的权威进度与后续施工清单。**开启任何新对话时，只需让 Agent 先阅读本文件与 `docs/product_and_architecture_design.md`，即可零上下文丢失地从下一个里程碑（当前待开始：M3）继续开发。**
+>
+> - **本地项目路径**：`C:\Users\yang\.gemini\antigravity\scratch\ai-flow`
+> - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
+> - **核心应用目录**：`C:\Users\yang\.gemini\antigravity\scratch\ai-flow\workbench`
+> - **设计基线文档**：`docs/product_and_architecture_design.md`
+> - **高保真交互原型**：`docs/orca_workbench_prototype.html`
+> - **上游参考源码**：`orca/`（`stablyai/orca` commit `0b4f4286`，仅作架构/终端方案参考，不直接修改）
+
+---
+
+## 一、已锁定的产品与技术决策（新对话必须严格遵守）
+
+1. **工程路线**：继续基于干净独立的 `workbench/`（Electron 34 + electron-vite + React 19 + TypeScript + Tailwind CSS 4）演进，吸收 `orca/` 的多 Agent 注册表与 PTY 交互终端架构，**不要直接魔改 `orca/`**（`orca/` 强锁 Node 24 与 50+ 静态守卫，本机环境为 Windows + Node `v22.12.0`）。
+2. **本地存储（方案 A）**：采用 **轻量分表 JSON + 原子写（`.tmp` → `rename`）**，零 C++ 原生编译依赖。
+   - `{userData}/data/settings.json`：AI 执行引擎策略、LLM API Provider、CLI Agent 配置、插件配置、6×3 权责矩阵与硬红线；
+   - `{userData}/data/spaces.json`：团队空间、本地 Git 仓库绑定、工作流定义；
+   - `{userData}/data/runtime.json`：进行中工作项、`workflowRuns` 状态机断点、待审批队列、预上线池、发布计划、`.kb/` 回滚快照；
+   - `{userData}/runs/{runId}/`：每步 AI 执行的 `context.json` / `result.json` / `feedback.json`；
+   - `{userData}/attachments/`：终端与审批框粘贴/拖入的截图 PNG（自动加入 `--add-dir`，不污染 Git 工作区）。
+3. **AI 执行引擎（设置中自由切换）**：
+   - 支持 **直连 LLM API**（OpenAI 兼容 / Anthropic）与 **本地 CLI Agent** 自由切换，并按「默认编码与修复」「需求/方案分析与知识库冲突」「编审分离独立审查」3 个场景独立配置；
+   - 同时支持 **无头 CLI 执行** 与 **Orca 式内嵌真交互终端（`@lydell/node-pty` ConPTY + `@xterm/xterm`）**；
+   - **合规原则**：个人交互可用官方 CLI（如 `codebuddy`、`dsh`、`claude`、`codex`、`agy`），后台并发/自动化一律走正规付费 API Key，绝不逆向抓取桌面端 Cookie/Token。
+4. **团队真实研发生态（P0 优先对接）**：
+   - **代码仓库**：阿里云效 Codeup + 自建 GitLab；
+   - **需求与任务管理**：阿里云效 Projex（**重点：需求点中常关联「腾讯文档」链接作为需求文档，需要自动识别提取并拉取/解析到 `.kb/items/{id}/00-intake.md`**）；
+   - **发布部署**：阿里云效 Flow + 自建 Jenkins（外加通用 Webhook + 本地 Shell）；
+   - **知识库**：本地 `.kb/`（Markdown + Git 同步）为主，支持冲突检测三选一裁决、自动写盘与一键回滚，并可切换腾讯文档 / 阿里云效知识库插件。
+5. **多 Agent 并发与 Computer Use 约束**：
+   - 代码编辑通过多仓库 `git worktree` 并发，互不冲突；
+   - Web 验证优先走共享 Chromium + 独立 `BrowserContext`（并发上限 2，低内存）；
+   - 真桌面 GUI 操控通过全局互斥锁 `DesktopGuiLeaseManager`（容量 = 1，已在 M2 实现）防抢键鼠，L3 暂不优先展开。
+6. **开发与验证规范**：
+   - 每次改动后必须通过 `pnpm --dir workbench run typecheck`、`pnpm --dir workbench run test`、`pnpm --dir workbench run build`；
+   - 启动桌面窗口需在用户自己的 Windows 桌面双击 `workbench/start-dev.bat` 或运行 `cd workbench && pnpm dev`（Agent 终端运行在非交互式桌面会话中，直接拉起的 GUI 窗口用户看不到）。
+
+---
+
+## 二、已完成里程碑总览（M1 ✅ · M2 ✅）
+
+| 里程碑 | 状态 | 关键提交 | 已落地核心能力 |
+| :--- | :--- | :--- | :--- |
+| **Phase 0 / MVP 骨架** | ✅ 已完成 | `7fba7053` | 六大主视图 UI、真实 Git Worktree/Diff/Tag、`.kb/` 读写与回滚、双向 YAML 工作流、本地 Shell/Webhook 发布 |
+| **M1：去 Demo 化、方案 A 底座、AI 引擎设置、多源 Agent 探测与 Orca 交互终端** | ✅ 已完成 | `9ec9fbdf` → `0c38974a` | 1. 方案 A 分表 JSON（`settings/spaces/runtime`）与干净默认工作区（支持按需导入/清空示例数据）<br>2. 「系统设置」页：AI 引擎 API/CLI 分场景切换、LLM API 真实连通性测试、团队空间与 Codeup/GitLab 仓库 CRUD（自动识别远端与分支）<br>3. 零硬编码 Agent 自动发现（[agent-discovery.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/services/agent-discovery.ts)）：本机已实测识别 `DeepSeek Harness (dsh 0.2.2-rc.1)`、`WorkBuddy/CodeBuddy (2.94.2)`、`Antigravity 桌面端 (2.35.2)` 及 `Claude Code` 残留诊断<br>4. Orca 式 10 款 Agent 声明式注册表 + 内嵌 `@xterm/xterm` & `@lydell/node-pty` 真 ConPTY 交互终端（支持 `Ctrl+V` 贴图、拖图、智能复制与 `dsh` 交互 Shell 兜底）<br>5. 「待我处理」审批栏 & 「+ 新建工作项」支持连续 `Ctrl+V` 粘贴多张图片、拖图、多选上传与缩略图预览 |
+| **M2：真正的 Workflow DAG 状态机引擎** | ✅ 已完成 | `b1464ce4` | 1. 6×3 权责矩阵 + 硬红线评估器（[policy-evaluator.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/policy-evaluator.ts)）<br>2. 并发 `WorkerPool` + 全局桌面 GUI 互斥锁 `DesktopGuiLeaseManager`（[resource-coordinator.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/resource-coordinator.ts)）<br>3. 统一 AI 执行器与 `.orca-run` `context.json`/`result.json` 交接协议（[ai-executor.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/ai-executor.ts)）<br>4. 事件驱动状态机（[workflow-engine.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/workflow-engine.ts)）：按 `.workflow.yaml` 推进、挂起、带反馈与附图打回、熔断、应用重启自动恢复（`recoverRunsOnBoot`）<br>5. 详情页新增「状态机轨迹」Tab 与启动/暂停/重试控制；单元测试 **22/22 全通过** |
+
+---
+
+## 三、待执行工作计划（M3 → M7）
+
+> **当前下一个待执行里程碑：M3**
+
+### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
+
+- **目标**：让新建真实任务后的「读代码仓 → 读 `.kb/` 基线 → 生成结构化需求/方案与多仓库子任务清单 → 真实冲突检测与同步」达到日常可用精度。
+- **具体任务**：
+  - [ ] **M3.1 代码仓轻量索引器**（`src/main/services/repo-indexer.ts`）：扫描团队空间绑定的本地 Git 仓库目录树（忽略 `node_modules/.git/dist`）、关键配置文件（`package.json` / `pom.xml` / `go.mod` / `README.md`）与最近 10 条 `git log`，生成紧凑上下文注入 `analysis` 节点 Prompt，避免模型盲猜仓库结构。
+  - [ ] **M3.2 需求文档与腾讯文档链接预处理**：在新建任务或 `00-intake.md` 中自动识别 `docs.qq.com` 腾讯文档链接并标记在上下文中（支持用户一键粘贴/导入导出 Markdown 正文，预留 M7 自动拉取接口）。
+  - [ ] **M3.3 结构化多仓库拆分协议**：升级 `analysis` 节点输出 JSON 契约，支持输出 `subtasksPlan: Array<{ repo, summary, targetFiles, estimatedRisk }>`；方案确认通过后，自动按拆分清单更新 `workItem.subtasks` 并写入 `.kb/items/{id}/02-solution.md` 与 `03-branches.json`。
+  - [ ] **M3.4 在线编辑实时写盘 + 冲突闭环增强**：在「待我处理」直接编辑 `01-requirement.md` / `02-solution.md` 时同步写回本地 `.kb/` 磁盘文件；测试并验证「冲突检测 → 人工三选一裁决 → 更新 `.kb/` → 一键回滚」全链路。
+  - [ ] **M3.5 单元测试与手测验收**：为 `repo-indexer.ts`、`subtasksPlan` 解析及 `.kb/` 实时同步补全 Vitest 测试。
+- **验收标准**：在绑定了真实本地 Git 仓库的空间里新建一个真实需求，AI 读完真实目录结构与 `.kb/_meta/` 后产出贴合项目的需求文档、技术方案与多仓子任务拆分；若刻意构造与 `.kb/_meta/` 冲突的规则，系统准确给出 Diff 并在确认后真实改写磁盘文档且可回滚。
+
+---
+
+### M4：多仓库 Worktree 并行编码 + 异构 AI 审查（编审分离）+ 人工 Diff 审核
+
+- **目标**：把「多仓并行编码 → 真实单测 → 编审分离 AI 审查打分与行级批注 → 人工审 Diff / 打回 / 自动提交」彻底做真，并移除 Autopilot 假推演。
+- **具体任务**：
+  - [ ] **M4.1 多仓库 Worktree 批量并发调度**：`coding` 节点遍历 `workItem.subtasks` 所有涉及仓库，并行创建/复用独立 `git worktree`（按规范分支名 `feat/{id}-{repo}`），回写 `03-branches.json`，并通过 `WorkerPool` 并发拉起编码引擎。
+  - [ ] **M4.2 真实测试命令执行与结果回传**：每个子任务编码完成后自动在其 Worktree 中运行仓库配置的 `testCommand`（如 `pnpm test` / `mvn test`），保存完整测试输出到 `runs/{runId}/test-{repo}.log` 并结构化回显通过/失败状态。
+  - [ ] **M4.3 真实编审分离（Heterogeneous AI Reviewer）**：在 `code_review` 节点真正调用「设置 → 独立审查引擎」（校验与编码引擎异构），喂入真实 `git diff HEAD` + 单测报告 + 需求/方案文档，要求返回结构化 JSON `{ decision, scores: { req, arch, test, safety }, summary, riskFlags, inlineFindings: [{ repo, file, line, severity, comment }] }`，彻底替代 M2 里的固定 92 分占位。
+  - [ ] **M4.4 人工 Diff 行级批注打包打回 + 自动 Commit/Push**：人工在「待我处理 - 代码审核」添加的行级批注，点击「打回修改」时自动汇总进 `feedback.json` 精准喂给对应仓库的编码 Agent 重改；点击「审核通过」后自动在各 Worktree 执行 `git add` & `git commit`（可配置是否自动 `git push`）。
+  - [ ] **M4.5 Autopilot 中控台去假推演**：移除前端 `setTimeout` 模拟推演，直接映射真实的 `state.workflowRuns` 实时进度、真实紧急刹车（调 `engine.pause`）与真实事后撤回（`git reset` / 移出未发布上线计划）。
+- **验收标准**：在真实本地 Git 仓库跑通一个小型真实需求：自动建 Worktree → 真实 Agent 改代码并跑单测 → 独立审查引擎产出真实 4 维评分与行级批注 → 在工作台审真实 Diff 并验证「打回二改」与「审核通过自动提交」。
+
+---
+
+### M5：多环境发布（Dev / Test / Staging）与缺陷归因自愈回环
+
+- **目标**：打通验证环境真实部署、失败/Bug 捕获、AI 归因分流（代码问题 vs 需求描述问题）与 3 次熔断闭环。
+- **具体任务**：
+  - [ ] **M5.1 真实多环境推进与验证信号**：完善 `deploy_dev` / `deploy_test` / `deploy_staging` 动作节点的实时日志流展示与 `waiting_signal` 挂起状态，提供工作项详情页「✓ 当前环境验证通过」与「🐛 提报环境 Bug（支持贴多张报错截图）」真实操作入口。
+  - [ ] **M5.2 AI 真实失败归因节点（`classify_failure`）**：部署失败或提报 Bug 时，引擎自动调用分析引擎结合报错日志、截图、`01-requirement.md` 与 `.kb/_meta/` 判定 `code_issue` 或 `requirement_issue` 并落盘 `items/{id}/04-defects.md`。
+  - [ ] **M5.3 双路自动自愈 + 3 次熔断**：
+    - `code_issue` → 自动回退 `coding` 节点唤醒 Agent 在原 Worktree 修复 → 重跑单测与代码审核；
+    - `requirement_issue` → 自动生成 `.kb/` 文档冲突 Diff 提案转人工裁决 → 同步 `.kb/` 后自动唤醒 `coding` 节点按新口径重写；
+    - 达 `maxAutoRetries` 上限自动进入 `paused_escalated` 熔断置顶，允许人工在「Orca 终端」直接接管修完后点击「继续流水线」。
+- **验收标准**：在一个真实任务上故意制造一次单测/部署失败或提报一条 Bug，验证引擎真实完成日志采集 → AI 归因 → 自动回环修复 → 连续失败 3 次触发熔断暂停。
+
+---
+
+### M6：预上线池 + AI 自动生成《上线计划表》+ 生产安全锁真发布与 Worktree 清理
+
+- **目标**：打通 Staging 之后到生产发布与环境回收的完整收口。
+- **具体任务**：
+  - [ ] **M6.1 AI 真实汇总改动摘要**：通过 Staging 后调用分析引擎读取各子任务真实 `git diff --stat`、`git log`、`01/02/04` 文档，自动生成 `.kb/items/{id}/05-change-summary.md`（改动范围、原因、影响面、是否有 DB 变更）并入预上线池。
+  - [ ] **M6.2 AI 自动生成《上线计划表》**：勾选预上线池多任务创建批次计划（或单任务直发）时，由 AI 汇总各任务 `05-change-summary.md` + `03-branches.json`，生成 `.kb/releases/{planId}/release-plan.md`（仓库发布顺序、前置依赖、验证步骤、回滚预案），支持在线编辑与导出。
+  - [ ] **M6.3 生产发布安全锁前置真实校验**：执行生产发布前强制执行 4 项真校验：① 子任务 Worktree 无未提交脏文件；② 无未关闭阻塞缺陷；③ 目标 Git Tag 幂等无冲突；④ 人工二次输入精确 Tag 解锁。
+  - [ ] **M6.4 真打 Tag + 发布 + Worktree 自动清理**：按序为涉及仓库打 `git tag -a`（可选 `git push origin --tags`）→ 触发生产发布适配器并实时回显日志 → 发布成功后提供一键/自动清理关联 `git worktree`。
+- **验收标准**：选 1~2 个真实任务生成上线计划，AI 自动产出准确《上线计划表》，通过 4 项安全锁校验后真实在本地仓库打 Tag、执行发布命令并清理 Worktree。
+
+---
+
+### M7：团队真实生态插件（阿里云效 + 自建 GitLab + Jenkins + 腾讯文档）与 Windows 打包
+
+- **目标**：接入团队实际研发平台，落地后台巡检与独立安装包分发。
+- **具体任务**：
+  - [ ] **M7.1 阿里云效 Projex 适配器（P0）**：对接云效 OpenAPI 拉取需求/任务/线上缺陷与测试 Bug、回写状态与评论；**自动提取需求正文/字段里的腾讯文档链接（`docs.qq.com`）**，拉取/解析正文落盘 `00-intake.md`（带「测试连接」按钮）。
+  - [ ] **M7.2 自建 GitLab 适配器（P1）**：支持私有部署地址 + Personal Access Token 拉取 Issues、创建/查询 MR 与回写评论（带「测试连接」）。
+  - [ ] **M7.3 阿里云效 Flow & 自建 Jenkins 发布适配器（P0）**：
+    - 阿里云效 Flow：触发多环境流水线并轮询执行状态与日志链接；
+    - 自建 Jenkins：支持 Basic Auth / API Token + Crumb，调用 `buildWithParameters`（传入分支/Tag/环境）并轮询 Queue → Build 结果与 Console 日志（带「测试连接」）。
+  - [ ] **M7.4 知识库同步适配器**：实现本地 `.kb/` 自动 `git commit & push`（同步到 Codeup / 自建 GitLab 共享知识库）、阿里云效知识库与腾讯文档联动。
+  - [ ] **M7.5 后台巡检扫描器（`Autonomous Scanner Daemon`）**：主进程定时按 `pollIntervalSec` 轮询已连接工作项源 + 去重入库 + 并发上限控制（L1 入待认领列表，L2 自动触发流程）。
+  - [ ] **M7.6 Windows 安装包打包（`electron-builder`）**：配置 NSIS `.exe` 安装包与绿色免安装版，确保双击即可运行，补齐端到端回归测试。
+- **验收标准**：成功打包产出 Windows 可运行 `.exe`；真实打通「阿里云效 Projex（含腾讯文档需求链接）→ Codeup/GitLab Worktree 编码 → 阿里云效 Flow / 自建 Jenkins 发布」完整闭环。
+
+---
+
+## 四、新对话无缝续接指南（可直接复制发送）
+
+当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
+
+```text
+请先阅读 C:\Users\yang\.gemini\antigravity\scratch\ai-flow\docs\WORK_PLAN.md 和 docs\product_and_architecture_design.md，了解 OrcaFlow 项目的当前进度与已锁定决策。现在请按工作计划开始执行 M3（或指定里程碑），每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+```
