@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { FeedbackService } from './services/feedback'
+import { Scanner } from './services/scanner'
+import type { PluginConfigItem, SourceAction } from '../shared/types'
 import { checkWorkbenchUpdate, releasesPage } from './services/workbench-update'
 import type {
   AttachmentImage,
@@ -53,6 +55,13 @@ export function registerIpcHandlers(
   engine: WorkflowEngine,
   getMainWindow: () => BrowserWindow | null
 ): void {
+  const scanner = new Scanner(store, engine, state => getMainWindow()?.webContents.send('engine:stateChanged', state))
+  scanner.start()
+  app.once('before-quit', () => scanner.stop())
+  ipcMain.handle('plugins:check', (_e, id: string, config: PluginConfigItem['config']) => scanner.test(id, config))
+  ipcMain.handle('plugins:scan', () => scanner.scan())
+  ipcMain.handle('plugins:sync', (_e, id: string) => scanner.sync(id))
+  ipcMain.handle('plugins:action', (_e, id: string, action: SourceAction) => scanner.action(id, action))
   const feedback = new FeedbackService(store, engine, state => {
     getMainWindow()?.webContents.send('engine:stateChanged', state)
   }, app.getVersion())
@@ -142,6 +151,7 @@ export function registerIpcHandlers(
   ipcMain.handle('state:save', (_e, next: WorkbenchState) => {
     const current = store.load()
     const protectedIds = new Set(current.releasePlans.flatMap(p => p.itemIds))
+    for (const item of current.workItems) if (item.remote) protectedIds.add(item.id)
     const workItems = next.workItems.filter(w => !protectedIds.has(w.id))
     for (const [i, item] of current.workItems.entries()) {
       if (protectedIds.has(item.id)) workItems.splice(i, 0, item)

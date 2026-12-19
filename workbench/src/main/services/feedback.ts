@@ -92,13 +92,17 @@ export function autoStartBlock(state: WorkbenchState, config: FeedbackSettings):
   if (!config.receiver?.autoStart || state.activePreset !== 'L3' || !state.scanner.enabled) {
     return '自动启动需要同时开启反馈自动迭代、L3 与巡检。'
   }
+  return automationBlock(state, config.receiver.spaceId)
+}
+
+export function automationBlock(state: WorkbenchState, spaceId: string): string | undefined {
   const ai = state.aiEngine
   if ([ai.analysisMode, ai.defaultMode, ai.reviewerMode].some(mode => mode !== 'api') ||
       [ai.analysisApiProviderId, ai.defaultApiProviderId, ai.reviewerApiProviderId].some(id =>
         !state.llmProviders.some(p => p.id === id && p.enabled && p.apiKey.trim() && p.model.trim() && p.baseUrl.trim()))) {
     return '后台自动迭代需要为分析、编码和审查配置可用的 LLM API。'
   }
-  const key = state.spaces[config.receiver.spaceId]?.defaultWorkflowId || 'default-rd'
+  const key = state.spaces[spaceId]?.defaultWorkflowId || 'default-rd'
   const nodes = state.workflows[key]?.nodes || []
   const review = nodes.findIndex(n => n.type === 'gate' && n.policyKey === 'code_review')
   if (review < 0 || nodes.slice(0, review).some(n => n.type === 'action' || n.type === 'release_pool')) {

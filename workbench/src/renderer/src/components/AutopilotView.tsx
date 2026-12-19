@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Activity, ArrowUpRight, CheckCircle2, CirclePause, GitBranch, Pause, Undo2 } from 'lucide-react'
 import type { WorkbenchState, WorkflowRunStatus } from '@shared/types'
 import { ScoreBars } from './ui-meta'
+import { IntegrationAction } from './IntegrationControls'
 
 interface Props {
   state: WorkbenchState
@@ -13,6 +14,7 @@ interface Props {
   onRevertRun: (id: string) => void
   onToggleScanner: (enabled: boolean) => void
   onManualScan: () => void
+  onInterval: (seconds: number) => void
 }
 
 const labels: Record<WorkflowRunStatus, string> = {
@@ -37,7 +39,7 @@ export function AutopilotView(props: Props): React.JSX.Element {
         <p className={muted + ' mt-1'}>按最新活动排列 · 每个工作项显示最近一次工作流</p></div>
       <div className="flex items-center gap-2 flex-wrap">
         <label className={muted + ' flex items-center gap-2 mr-2 cursor-pointer'}>
-          <input type="checkbox" checked={state.scanner.enabled} onChange={e => props.onToggleScanner(e.target.checked)} />反馈巡检
+          <input type="checkbox" checked={state.scanner.enabled} onChange={e => props.onToggleScanner(e.target.checked)} />后台巡检
         </label>
         <button className={button} onClick={props.onManualScan}>同步反馈</button>
         <button className={button} onClick={props.onOpenPolicy}>权责矩阵</button>
@@ -45,6 +47,26 @@ export function AutopilotView(props: Props): React.JSX.Element {
       </div>
     </header>
     <main className="p-6 max-w-[1300px] mx-auto">
+      <section className="mb-5 space-y-2 text-xs rounded-lg p-4 border border-[var(--border)] bg-[var(--card)]">
+        <div className="flex flex-wrap items-center gap-3">
+          <strong>工作项巡检</strong>
+          <select aria-label="巡检周期" className="bg-[var(--background)] rounded-md p-1.5"
+            value={state.scanner.pollIntervalSec || state.scanner.intervalSec} onChange={e => props.onInterval(Number(e.target.value))}>
+            {[15, 30, 60, 120, 300, 600].map(n => <option value={n} key={n}>{n} 秒</option>)}
+          </select>
+          <IntegrationAction />
+          <span className={muted}>{state.scanner.lastSyncTime}</span>
+        </div>
+        <p className={muted}>L1 导入后待认领。开启后台巡检后，L2 / L3 按认领策略启动新增工作项。请先在「集成与插件」限定可信项目。</p>
+        {state.scanner.lastResult && <p className="break-all select-text">{state.scanner.lastResult}</p>}
+        {state.scanner.kbResult && <p className="break-all select-text">{state.scanner.kbResult}</p>}
+        <div className="flex gap-2 flex-wrap">
+          {state.workItems.filter(w => w.spaceId === state.spaceId && w.remote && !state.workflowRuns[w.id]).slice(0, 10).map(w =>
+            <button key={w.id} className={button} onClick={() => props.onOpenTrace(w.id)}>
+              {w.remote?.pendingDocs ? '待补文档' : w.remote?.queued ? '排队中' : '待认领'} · {w.title.slice(0, 28)}
+            </button>)}
+        </div>
+      </section>
       <nav className="flex gap-2 mb-5 flex-wrap">
         {tabs.map(([key, name]) => <button key={key} onClick={() => setTab(key)}
           className={button + (tab === key ? ' tint-primary' : '')}>{name}

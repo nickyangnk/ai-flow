@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { WorkflowEngine } from './engine/workflow-engine'
 import { registerIpcHandlers } from './ipc-handlers'
@@ -6,6 +6,11 @@ import { LocalStateStore } from './services/db-store'
 import { killAllPtySessions } from './services/pty-service'
 
 let mainWindow: BrowserWindow | null = null
+
+// Keep the same profile when moving between electron-vite and the packaged product.
+if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', join(app.getPath('appData'), 'orcaflow-workbench'))
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -56,7 +61,7 @@ function createWindow(): void {
 app
   .whenReady()
   .then(() => {
-    const store = new LocalStateStore(app.getPath('userData'))
+    const store = new LocalStateStore(app.getPath('userData'), safeStorage)
     const engine = new WorkflowEngine(store, {
       onStateChanged: (next) => {
         mainWindow?.webContents.send('engine:stateChanged', next)

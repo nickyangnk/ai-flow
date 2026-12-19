@@ -24,15 +24,21 @@ export async function checkWorkbenchUpdate(current: string, request = fetch): Pr
           : '发布服务暂不可用（HTTP ' + response.status + '），请稍后重试。'
       }
     }
-    const release = await response.json() as { tag_name?: string; body?: string; draft?: boolean; prerelease?: boolean }
+    const release = await response.json() as { tag_name?: string; body?: string; draft?: boolean; prerelease?: boolean;
+      assets?: Array<{ name?: string; state?: string; size?: number }> }
     if (release.draft || release.prerelease || typeof release.tag_name !== 'string') {
       return { status: 'unavailable', message: '暂无可识别的正式版本。' }
     }
     const installed = parseVersion(current)
     const latest = parseVersion(release.tag_name)
     const diff = latest.findIndex((n, i) => n !== installed[i])
+    const newer = diff >= 0 && latest[diff] > installed[diff]
+    if (newer && !release.assets?.some(a => a.name === 'OrcaFlow-Setup-' + latest.join('.') + '-x64.exe' &&
+        a.state === 'uploaded' && (a.size || 0) > 0)) {
+      return { status: 'unavailable', message: '发现新版本，但没有与其版本号匹配的 Windows x64 安装包。' }
+    }
     return {
-      status: diff >= 0 && latest[diff] > installed[diff] ? 'available' : 'current',
+      status: newer ? 'available' : 'current',
       version: latest.join('.'),
       notes: typeof release.body === 'string' ? release.body.trim().slice(0, 3000) : ''
     }

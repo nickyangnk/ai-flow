@@ -8,6 +8,7 @@ import type {
 } from '@shared/types'
 import { ENV_META, PIPELINE_STAGES, TYPE_META } from './ui-meta'
 import { EnvironmentVerification } from './EnvironmentVerification'
+import { RemoteWork } from './IntegrationControls'
 import { XtermPanel } from './XtermPanel'
 
 interface BoardViewProps {
@@ -395,6 +396,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
         </div>
       </div>
 
+      {it.remote && <RemoteWork item={it} key={it.id} />}
       {wfRun?.verification && <EnvironmentVerification key={wfRun.verification.execId} run={wfRun} />}
       {wfRun?.lastError && (
         <div className="px-6 py-2.5 border-b border-[var(--error)] tint-error text-xs flex flex-wrap items-center justify-between gap-2">

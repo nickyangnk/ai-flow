@@ -1,0 +1,25 @@
+appId: com.orcaflow.workbench
+productName: OrcaFlow
+directories:
+  output: dist
+files:
+  - out/**/*
+  - package.json
+asarUnpack:
+  - node_modules/@lydell/**/*
+npmRebuild: false
+electronDist: node_modules/electron/dist
+win:
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  artifactName: OrcaFlow-Setup-${version}-${arch}.${ext}
+portable:
+  # Extract directly into a unique NSIS temporary directory on each run.
+  useZip: true
+  unpackDirName: true
+  artifactName: OrcaFlow-Portable-${version}-${arch}.${ext}

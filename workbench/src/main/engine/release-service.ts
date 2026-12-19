@@ -204,7 +204,7 @@ export class ReleaseService {
         writeFileSync(branchesFile, JSON.stringify(targets, null, 2))
         log('触发生产发布 · ' + plugin.name)
         const result = await executeDeployAdapter({ adapterId: plugin.id, env: 'prod', endpoint, token: plugin.config.token,
-          cwd: repos[0].cwd, branchesFile, onLog: log,
+          cwd: repos[0].cwd, branchesFile, onLog: log, extra: plugin.config.extra,
           signal: AbortSignal.timeout(Math.max(1, latest.aiEngine.nodeTimeoutMin || 20) * 60000),
           payload: { releaseId: id, planId: id, tag: plan.tag, itemIds: plan.itemIds, space: space.name, branches: targets } })
         if (!result.ok) throw new Error(result.error || '生产发布失败')

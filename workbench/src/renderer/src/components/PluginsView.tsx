@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { IntegrationAction } from './IntegrationControls'
 import type { AgentDetectionResult, CliAgentProfile, WorkbenchState } from '@shared/types'
 
 interface PluginsViewProps {
@@ -216,7 +217,8 @@ export function PluginsView(props: PluginsViewProps): React.JSX.Element {
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="px-1.5 py-0.5 rounded border tint-muted">{p.category}</span>
-                    {p.isKbProvider && p.connected && (
+                    {p.spaceId && <span className="text-[var(--muted-foreground)]">空间 · {state.spaces[p.spaceId]?.name || '已移除'}</span>}
+                    {p.isKbProvider && p.connected && state.activeKbProvider === p.name && (
                       <span className="px-1.5 py-0.5 rounded border tint-primary font-medium">当前知识库主同步</span>
                     )}
                   </div>
@@ -226,7 +228,7 @@ export function PluginsView(props: PluginsViewProps): React.JSX.Element {
                 </div>
                 <div className="flex flex-col gap-1.5 shrink-0 select-none">
                   {p.isKbProvider ? (
-                    p.connected ? (
+                    p.connected && state.activeKbProvider === p.name ? (
                       <span className="px-3 py-1.5 rounded-md border tint-success text-center font-medium">✓ 使用中</span>
                     ) : (
                       <button
@@ -246,6 +248,9 @@ export function PluginsView(props: PluginsViewProps): React.JSX.Element {
                       {p.connected ? '已启用' : '启用'}
                     </button>
                   )}
+                  {p.isKbProvider && p.connected && p.spaceId === state.spaceId && <IntegrationAction plugin={p} />}
+                  {p.isKbProvider && p.connected && <button className="cursor-pointer text-[var(--muted-foreground)]"
+                    onClick={() => props.onTogglePlugin(p.id)}>停用</button>}
                   <button
                     onClick={() => props.onOpenPluginConfig(p.id)}
                     className="px-3 py-1.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"

@@ -50,7 +50,7 @@ function UpdatePanel({ version }: { version: string }) {
         <p className="font-semibold mb-2">v{result.version} 更新说明</p>
         <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words leading-relaxed">{result.notes}</div>
       </div>}
-      <p className={muted}>请在项目发布页下载正式版本。工作台不会自动覆盖本地项目或重启。</p>
+      <p className={muted}>从项目发布页下载对应版本的安装包，安装前核对 Windows 数字签名与发布者。更新检查只核对版本和文件信息，不会自动安装。</p>
       {error && <p role="alert" className="text-[var(--error)]">{error}</p>}
       <div className="flex justify-end gap-2">
         <button className={button} disabled={!result} onClick={() => setAttempt(n => n + 1)}>重新检查</button>

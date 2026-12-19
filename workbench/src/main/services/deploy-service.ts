@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process'
+import { runCI, validateCI } from './ci'
 import { existsSync } from 'node:fs'
 import type { DeployExecutionResult, WorkbenchState } from '../../shared/types'
 
-export function requireAdapter(state: WorkbenchState, id: string) {
+export function requireAdapter(state: WorkbenchState, id: string, spaceId = state.spaceId, env = 'prod') {
   const plugin = state.plugins.find(p => p.category === '发布适配器' && (p.id === id || p.name === id))
   const endpoint = plugin?.config.endpoint?.trim()
-  if (!plugin?.connected || !endpoint || endpoint === 'https://httpbin.org/post' ||
-      endpoint.startsWith('echo "[OrcaFlow Deploy]') || endpoint === 'https://openapi-rdc.aliyuncs.com' ||
+  if (!plugin?.connected || (plugin.spaceId && plugin.spaceId !== spaceId) || !endpoint || endpoint === 'https://httpbin.org/post' ||
+      endpoint.startsWith('echo "[OrcaFlow Deploy]') ||
       endpoint.includes('your-company.internal') || (plugin.id !== 'shell' && !/^https?:\/\//.test(endpoint))) {
     throw new Error('请在集成与插件中启用并配置 ' + id + ' 的实际发布命令或 Webhook 地址')
   }
+  validateCI(plugin.id, plugin.config, env)
   return { plugin, endpoint }
 }
 
@@ -17,6 +19,7 @@ export async function executeDeployAdapter(params: {
   adapterId: string
   env: string
   endpoint: string
+  extra?: string
   token?: string
   cwd?: string
   payload: Record<string, unknown>
@@ -32,6 +35,18 @@ export async function executeDeployAdapter(params: {
     params.onLog?.(text)
   }
   params.signal?.throwIfAborted()
+
+  if (adapterId === 'yunxiao-flow' || adapterId === 'jenkins-selfhosted') {
+    const config = { endpoint, token: token || '', extra: params.extra || '' }
+    const emit = (line: string) => log(token ? line.replaceAll(token, '[已隐藏]') : line)
+    try {
+      await runCI(adapterId, config, { env, payload, signal: params.signal || AbortSignal.timeout(1200000), log: emit })
+      return { ok: true, adapter: adapterId, env, logs }
+    } catch (error) {
+      const reason = params.signal?.aborted ? '已停止等待，请核对远端流水线' : String(error)
+      return { ok: false, adapter: adapterId, env, logs, error: token ? reason.replaceAll(token, '[已隐藏]') : reason }
+    }
+  }
 
   if (adapterId === 'shell') {
     const cmd = endpoint.trim()

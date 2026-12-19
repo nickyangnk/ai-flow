@@ -26,6 +26,7 @@ import { AutopilotView } from './components/AutopilotView'
 import { BoardView, TraceView } from './components/BoardAndTraceView'
 import { InboxView } from './components/InboxView'
 import { PluginsView } from './components/PluginsView'
+import { TestConnection } from './components/IntegrationControls'
 import { ReleaseView } from './components/ReleaseView'
 import { SettingsView } from './components/SettingsView'
 import { StudioView } from './components/StudioView'
@@ -930,6 +931,7 @@ export function App(): React.JSX.Element {
           ? {
               ...p,
               connected: true,
+              spaceId: prev.spaceId,
               config: { ...pluginDraft },
               detail: pluginDraft.endpoint || p.detail
             }
@@ -1350,6 +1352,9 @@ export function App(): React.JSX.Element {
                 updateState((prev) => ({ ...prev, scanner: { ...prev.scanner, enabled } }))
               }
               onManualScan={handleManualScan}
+              onInterval={pollIntervalSec => updateState(prev => ({
+                ...prev, scanner: { ...prev.scanner, pollIntervalSec }
+              }))}
             />
           )}
 
@@ -1970,7 +1975,10 @@ export function App(): React.JSX.Element {
                 </label>
                 <input
                   value={pluginDraft.endpoint}
-                  onChange={(e) => setPluginDraft((d) => ({ ...d, endpoint: e.target.value }))}
+                  onChange={(e) => {
+                    const endpoint = e.target.value
+                    setPluginDraft(d => ({ ...d, endpoint, token: '' }))
+                  }}
                   placeholder={editingPlugin.id === 'shell' ? 'echo "Deploying {tag}"' : 'https://...'}
                   className="w-full mt-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-1.5 mono text-[var(--foreground)]"
                 />
@@ -1981,7 +1989,7 @@ export function App(): React.JSX.Element {
                   type="password"
                   value={pluginDraft.token}
                   onChange={(e) => setPluginDraft((d) => ({ ...d, token: e.target.value }))}
-                  placeholder="保留本地加密存储"
+                  placeholder="插件令牌由系统加密后保存在本机"
                   className="w-full mt-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-1.5 mono text-[var(--foreground)]"
                 />
               </div>
@@ -1994,6 +2002,8 @@ export function App(): React.JSX.Element {
                 />
               </div>
             </div>
+            <TestConnection id={editingPlugin.id} config={pluginDraft} />
+            <p className="text-[var(--muted-foreground)]">变更地址后请重新填写令牌。每个插件只保留一份配置，保存会将它绑定至当前空间。</p>
             <div className="flex justify-end gap-2 select-none">
               <button
                 onClick={() => setConfigPluginId(null)}
@@ -2005,7 +2015,7 @@ export function App(): React.JSX.Element {
                 onClick={savePluginConfig}
                 className="px-4 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
               >
-                保存配置
+                保存并启用于当前空间
               </button>
             </div>
           </div>

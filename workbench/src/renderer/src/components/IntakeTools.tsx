@@ -41,7 +41,8 @@ export function IntakeTools({ text, title = '', onAppend }: {
       {message && <span role="status" className="break-all text-[var(--muted-foreground)]">{message}</span>}
     </div>
     {links.length > 0 && <details className="rounded-md border tint-primary px-2 py-1.5">
-      <summary className="cursor-pointer"><Link2 size={13} className="inline mr-1" />腾讯文档 · {links.length} 条引用，未自动拉取{onAppend && '，请补充正文'}</summary>
+      <summary className="cursor-pointer"><Link2 size={13} className="inline mr-1" />腾讯文档 · {links.length} 条引用
+        {text.includes('\n## 腾讯文档正文\n') ? '，已附正文' : onAppend ? '，启用插件后在工作流登记时读取，也可手动补充' : '，请核对是否已提供正文'}</summary>
       {links.map(url => <div key={url} className="mt-1 break-all select-text">{url}</div>)}
     </details>}
   </div>

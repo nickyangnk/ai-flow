@@ -1,6 +1,6 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 至 M6 已通过本地验证，真实模型与外部流水线待联调。下一开发里程碑为 M7。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 至 4.6 节。
+> **2026-12-19 更新**　M3 至 M6 已通过本地验证。M7 已实现工作项与流水线适配器、后台巡检和 Windows 打包，真实团队环境与正式签名分发待验收。见 [README](../README.md)、[产品与架构设计](product_and_architecture_design.md)第 4.7 节和 [M7 接入指南](M7_INTEGRATIONS.md)。
 >
 > - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
@@ -69,14 +69,14 @@
 
 ## 三、阶段进度与工作计划（M3 → M7）
 
-> **M3 至 M6 待补真实模型验收，下一开发里程碑为 M7。**
+> **M3 至 M6 待补真实模型验收。M7 已进入团队平台联调与分发验证阶段。**
 
 ### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
 
 - **目标**：让新建真实任务后的「读代码仓 → 读 `.kb/` 基线 → 生成结构化需求/方案与多仓库子任务清单 → 真实冲突检测与同步」达到日常可用精度。
 - **具体任务**：
   - [x] **M3.1 代码仓轻量索引器**（`src/main/services/repo-indexer.ts`）：扫描团队空间绑定的本地 Git 仓库目录树（忽略 `node_modules/.git/dist`）、关键配置文件（`package.json` / `pom.xml` / `go.mod` / `README.md`）与最近 10 条 `git log`，生成紧凑上下文注入 `analysis` 节点 Prompt，避免模型盲猜仓库结构。
-  - [x] **M3.2 需求文档与腾讯文档链接预处理**：在新建任务或 `00-intake.md` 中自动识别 `docs.qq.com` 腾讯文档链接并标记在上下文中（支持用户一键粘贴/导入导出 Markdown 正文，预留 M7 自动拉取接口）。
+  - [x] **M3.2 需求文档与腾讯文档链接预处理**：在新建任务或 `00-intake.md` 中自动识别 `docs.qq.com` 腾讯文档链接并标记在上下文中（支持用户一键粘贴/导入导出 Markdown 正文，M7 已接入授权拉取）。
   - [x] **M3.3 结构化多仓库拆分协议**：升级 `analysis` 节点输出 JSON 契约，支持输出 `subtasksPlan: Array<{ repo, summary, targetFiles, estimatedRisk }>`；方案确认通过后，自动按拆分清单更新 `workItem.subtasks` 并写入 `.kb/items/{id}/02-solution.md` 与 `03-branches.json`。
   - [x] **M3.4 在线编辑实时写盘 + 冲突闭环增强**：在「待我处理」直接编辑 `01-requirement.md` / `02-solution.md` 时同步写回本地 `.kb/` 磁盘文件；测试并验证「冲突检测 → 人工三选一裁决 → 更新 `.kb/` → 一键回滚」全链路。
   - [x] **M3.5 单元测试与本地桌面验收**：为 `repo-indexer.ts`、`subtasksPlan` 解析及 `.kb/` 实时同步补全 Vitest 测试。
@@ -156,17 +156,27 @@
 
 - **目标**：接入团队实际研发平台，落地后台巡检与独立安装包分发。
 - **具体任务**：
-  - [ ] **M7.1 阿里云效 Projex 适配器（P0）**：对接云效 OpenAPI 拉取需求/任务/线上缺陷与测试 Bug、回写状态与评论；**自动提取需求正文/字段里的腾讯文档链接（`docs.qq.com`）**，拉取/解析正文落盘 `00-intake.md`（带「测试连接」按钮）。
-  - [ ] **M7.2 自建 GitLab 适配器（P1）**：支持私有部署地址 + Personal Access Token 拉取 Issues、创建/查询 MR 与回写评论（带「测试连接」）。
-  - [ ] **M7.3 阿里云效 Flow & 自建 Jenkins 发布适配器（P0）**：
+  - [x] **M7.1 阿里云效 Projex 适配器（P0）**：对接云效 OpenAPI 拉取需求/任务/线上缺陷与测试 Bug、回写状态与评论；**自动提取需求正文/字段里的腾讯文档链接（`docs.qq.com`）**，拉取/解析正文落盘 `00-intake.md`（带「测试连接」按钮）。
+  - [x] **M7.2 自建 GitLab 适配器（P1）**：支持私有部署地址 + Personal Access Token 拉取 Issues、创建/查询 MR 与回写评论（带「测试连接」）。
+  - [x] **M7.3 阿里云效 Flow & 自建 Jenkins 发布适配器（P0）**：
     - 阿里云效 Flow：触发多环境流水线并轮询执行状态与日志链接；
     - 自建 Jenkins：支持 Basic Auth / API Token + Crumb，调用 `buildWithParameters`（传入分支/Tag/环境）并轮询 Queue → Build 结果与 Console 日志（带「测试连接」）。
   - [ ] **M7.4 知识库同步适配器**：实现本地 `.kb/` 自动 `git commit & push`（同步到 Codeup / 自建 GitLab 共享知识库）、阿里云效知识库与腾讯文档联动。
-  - [ ] **M7.5 后台巡检扫描器（`Autonomous Scanner Daemon`）**：主进程定时按 `pollIntervalSec` 轮询已连接工作项源 + 去重入库 + 并发上限控制（L1 入待认领列表，L2 自动触发流程）。
+    - 已实现独立 Git 仓库提交与推送、腾讯文档读取和云效知识库 HTTPS 转接协议。云效原生接口及团队远端待验证。
+  - [x] **M7.5 后台巡检扫描器（`Autonomous Scanner Daemon`）**：主进程定时按 `pollIntervalSec` 轮询已连接工作项源 + 去重入库 + 并发上限控制（L1 入待认领列表，L2 自动触发流程）。
   - [ ] **M7.6 Windows 安装包打包（`electron-builder`）**：配置 NSIS `.exe` 安装包与绿色免安装版，确保双击即可运行，补齐端到端回归测试。
+    - 已产出两种 EXE，验证了安装向导和独立目录中的免安装版。当前机器上从仓库 dist 目录直接启动仍会异常退出，需继续排查并在干净 Windows 环境中复核。
   - [ ] **M7.7 客户端更新**　发布与应用版本匹配的正式安装包，验证签名、安装失败恢复和版本回滚。
-  - [ ] **M7.8 多用户反馈服务**　评估带身份认证的集中收集与跨设备状态回传，沿用反馈编号去重，避免多台维护机重复建单。
+    - 已实现新版安装包匹配、产物版本与签名检查。正式证书、签名构建、发布授权与升级回退演练待补。
+  - [x] **M7.8 多用户反馈服务**　评估带身份认证的集中收集与跨设备状态回传，沿用反馈编号去重，避免多台维护机重复建单。
 - **验收标准**：成功打包产出 Windows 可运行 `.exe`；真实打通「阿里云效 Projex（含腾讯文档需求链接）→ Codeup/GitLab Worktree 编码 → 阿里云效 Flow / 自建 Jenkins 发布」完整闭环。
+
+**2026-12-19 本地验证记录**
+
+- typecheck、test（6 个测试文件共 74 项）、build、dist:win 和 verify:win 通过。verify:release 按预期拦截未签名产物，未上传或发布。
+- 平台接口使用模拟响应，覆盖工作项去重、文档读取、状态与评论回写、MR、流水线轮询等。知识库 Git 同步使用隔离的本地远端。未访问真实团队项目或部署生产。
+- 安装向导打开到用户范围选择后取消，未安装。独立目录中的免安装版成功打开正式工作区，检查了插件配置与测试连接入口。未接入工作项源时手动巡检正确提示先配置。多用户反馈完成评估，集中服务尚未部署。
+- 下一步在专用测试空间从 L1 验证 Projex → 腾讯文档 → Worktree → GitLab MR → Flow 或 Jenkins。真实环境和正式分发验收通过前保留 M7 未完成状态。
 
 ---
 
@@ -175,5 +185,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 至 M6 本地验证已通过，真实模型可用后补做 M3、M4.6、M5 归因和 M6 上线材料验收。请按计划开发 M7，保留反馈终审、逐环境验证、撤回保护和生产安全锁。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读 docs/WORK_PLAN.md、docs/product_and_architecture_design.md 和 docs/M7_INTEGRATIONS.md。继续 M7，优先排查 Windows 启动路径差异，补做 M7.4、M7.6、M7.7 和真实团队环境验收。真实模型可用后补做 M3 至 M6 验收。保留反馈终审、逐环境验证、撤回保护和生产安全锁。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

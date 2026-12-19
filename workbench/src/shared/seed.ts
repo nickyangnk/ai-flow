@@ -191,7 +191,7 @@ export const DEFAULT_PLUGINS: PluginConfigItem[] = [
     desc: '拉取云效需求、任务、线上缺陷与测试 Bug，自动识别需求关联的腾讯文档链接并落盘至 .kb/',
     connected: false,
     detail: '支持组织 ID + 个人访问令牌（待配置）',
-    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'orgId=your-org; tencentDocCookie=' }
+    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'orgId=;projectId=;viewIdentifier=;category=Req,Task,Bug' }
   },
   {
     id: 'gitlab-selfhosted',
@@ -209,7 +209,7 @@ export const DEFAULT_PLUGINS: PluginConfigItem[] = [
     desc: '触发阿里云效 Dev / Test / Staging / Prod 流水线并轮询发布状态',
     connected: false,
     detail: '支持多环境流水线 ID 映射',
-    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'pipelineId=' }
+    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'orgId=;dev=;test=;staging=;prod=' }
   },
   {
     id: 'jenkins-selfhosted',
@@ -246,7 +246,7 @@ export const DEFAULT_PLUGINS: PluginConfigItem[] = [
     connected: true,
     isKbProvider: true,
     detail: '当前默认：本地 Markdown + Git 版本留痕',
-    config: { endpoint: 'origin/main', token: '', extra: 'autoCommit=true' }
+    config: { endpoint: 'origin/main', token: '', extra: 'autoPush=false' }
   },
   {
     id: 'kb-tencent-doc',
@@ -256,17 +256,17 @@ export const DEFAULT_PLUGINS: PluginConfigItem[] = [
     connected: false,
     isKbProvider: true,
     detail: '适配云效需求点关联腾讯文档场景',
-    config: { endpoint: 'https://docs.qq.com', token: '', extra: '解析模式：API / 导出同步' }
+    config: { endpoint: 'https://docs.qq.com/openapi/mcp', token: '', extra: '' }
   },
   {
     id: 'kb-yunxiao',
     category: '知识库同步',
     name: '阿里云效知识库',
-    desc: '本地 .kb/ 变更自动同步至阿里云效团队知识库空间',
+    desc: '通过团队提供的 HTTPS 转接接口同步本地 Markdown 到云效知识库',
     connected: false,
     isKbProvider: true,
     detail: '目标空间：待配置',
-    config: { endpoint: 'https://openapi-rdc.aliyuncs.com', token: '', extra: 'spaceId=' }
+    config: { endpoint: '', token: '', extra: 'spaceId=;autoPush=false' }
   }
 ]
 

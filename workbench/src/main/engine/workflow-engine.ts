@@ -21,6 +21,8 @@ import type { LocalStateStore } from '../services/db-store'
 import { deploy, diagnose, environment, isCoding, recordDefect, storeScreenshots } from './verification'
 import { checkout, fileSlug, submitChanges, withdrawLocal } from '../services/task-git'
 import { ReleaseService } from './release-service'
+import { docConfig } from '../services/scanner'
+import { expandDocs } from '../services/tencent-docs'
 import { stagedRevision, summarize } from './release-docs'
 import { implement, reviewCode } from './code-pipeline'
 import { applyKbConflictUpdate, readKbFile, writeKbFile } from '../services/kb-service'
@@ -154,6 +156,7 @@ export class WorkflowEngine {
     const item = state.workItems.find((w) => w.id === workItemId)
     if (!item) return { ok: false, error: `未找到工作项 ${workItemId}` }
 
+    if (item.remote?.pendingDocs) return { ok: false, error: '腾讯文档尚未读取，请核对授权后重新巡检。' }
     if (item.env === 'prod' || state.releasePlans.some(p => p.itemIds.includes(item.id))) {
       return { ok: false, error: '工作项已发布或已加入上线计划，无法重新启动' }
     }
@@ -881,7 +884,13 @@ export class WorkflowEngine {
     if (node.type === 'scanner') {
       const intakeRel = `items/${item.id}/00-intake.md`
       const intakeBody = `# ${item.id} ${item.title}\n\n- 类型：${item.type}\n- 来源：${item.source}\n- 入池时间：${nowIso()}\n\n## 原始描述\n${item.intakeDoc}\n`
-      if (!existsSync(join(space.kbPath, intakeRel))) writeKbFile(space.kbPath, intakeRel, intakeBody)
+      const original = readKbFile(space.kbPath, intakeRel)
+      const config = docConfig(state, space.id)
+      const body = config && !item.remote && !item.feedback && !original.includes('\n## 腾讯文档正文\n')
+        ? await expandDocs(config, original || intakeBody) : original || intakeBody
+      if (this.pausedRequests.has(item.id)) return false
+      if (readKbFile(space.kbPath, intakeRel) !== original) throw new Error('解析期间原文发生变化，请核对后重试')
+      if (body !== original) writeKbFile(space.kbPath, intakeRel, body)
       this.updateLastExecution(item.id, execId, {
         status: 'succeeded',
         finishedAt: nowIso(),
@@ -971,7 +980,7 @@ export class WorkflowEngine {
       const userPrompt = [
         `工作项：${item.id} (${item.type}) ${item.title}`,
         '## 00-intake.md\n' + intakeDoc,
-        links.length ? '## 腾讯文档引用（未联网拉取）\n' + links.join('\n') : '',
+        links.length ? (intakeDoc.includes('\n## 腾讯文档正文\n') ? '## 腾讯文档引用\n' : '## 腾讯文档引用（未联网拉取）\n') + links.join('\n') : '',
         '## 用户初选仓库\n' + item.subtasks.map(s => s.repo).join('、'),
         '## 本地仓库索引\n' + JSON.stringify(repoIndex),
         attLines ? `## 附件图片\n${attLines}` : '',

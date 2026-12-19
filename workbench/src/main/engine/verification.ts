@@ -31,7 +31,7 @@ export async function deploy(req: Request, execId: string) {
   const { node, space, state, workItem: item, signal } = req
   const env = environment(node)
   const id = (node.adapter && node.adapter !== '-' ? node.adapter : space.defaultDeploy).replace(/_/g, '-')
-  const { plugin, endpoint } = requireAdapter(state, id)
+  const { plugin, endpoint } = requireAdapter(state, id, space.id, env)
   const branches = item.subtasks.map(s => ({ repo: s.repo, branch: s.branch, commit: s.commitId }))
   for (const sub of item.subtasks) {
     if (sub.commitId) await verifiedSnapshot(space, item, sub)
@@ -49,7 +49,7 @@ export async function deploy(req: Request, execId: string) {
   onLog('启动 ' + env + ' · ' + plugin.name)
   const timeout = AbortSignal.timeout(Math.max(1, state.aiEngine.nodeTimeoutMin || 20) * 60000)
   const result = await executeDeployAdapter({
-    adapterId: plugin.id, env, cwd, endpoint, token: plugin.config.token, onLog, branchesFile,
+    adapterId: plugin.id, env, cwd, endpoint, token: plugin.config.token, extra: plugin.config.extra, onLog, branchesFile,
     signal: AbortSignal.any([signal, timeout]),
     payload: { workItemId: item.id, nodeId: node.id, branches }
   })

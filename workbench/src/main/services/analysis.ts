@@ -7,7 +7,7 @@ export const analysisPrompt = [
   '结合真实目录、关键配置、近期提交和 _meta 基线，给出需求目标、边界及验收标准，说明方案依据、模块、风险和回滚。',
   '仅使用给出的仓库名。每个涉及的仓库只列一次，targetFiles 使用仓库相对路径。无绑定仓库时返回空数组。',
   '逐项核对新需求与 _meta 业务规则。若冲突，指出矛盾，返回保留无关原文的完整修订文档，仅可修改一份已提供的完整 _meta Markdown。否则 kbConflict 为 null。',
-  '腾讯文档链接仅作引用，不能假设已读到远端内容。资料不够时在需求中列出待澄清项。',
+  '仅以材料中实际提供的腾讯文档正文为准。链接仅作引用，不能假设已读到远端内容。资料不够时在需求中列出待澄清项。',
   '仅返回 JSON。estimatedRisk 取 low、medium 或 high。格式如下：',
   '{"reqDoc":"Markdown","solDoc":"Markdown","subtasksPlan":[{"repo":"仓库名","summary":"改动概述","targetFiles":["src/file.ts"],"estimatedRisk":"low"}],"kbConflict":{"targetFile":"_meta/rules.md","summary":"冲突原因","updatedDocContent":"修订后的完整 Markdown"}}'
 ].join('\n')

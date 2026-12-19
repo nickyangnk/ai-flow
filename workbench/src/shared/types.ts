@@ -199,7 +199,22 @@ export interface ReleaseCheck {
   message?: string
 }
 
+export interface ExternalSource {
+  plugin: 'gitlab-selfhosted' | 'yunxiao-projex'
+  project: string
+  origin: string
+  id: string
+  category: string
+  queued?: boolean
+  pendingDocs?: boolean
+}
+
+export type SourceAction =
+  | { type: 'comment' | 'status'; value: string }
+  | { type: 'listMR' | 'createMR'; repo: string }
+
 export interface WorkItem {
+  remote?: ExternalSource
   spaceId?: string
   subtasksPlan?: SubtaskPlan[]
   feedback?: { id: string; spaceId: string }
@@ -423,6 +438,7 @@ export interface AgentDetectionResult {
 }
 
 export interface PluginConfigItem {
+  spaceId?: string
   id: string
   category: '工作项与巡检源' | '发布适配器' | '知识库同步' | '编审分离引擎'
   name: string
@@ -542,6 +558,9 @@ export interface WorkbenchState {
   aiEngine: AiEngineConfig
   llmProviders: LlmApiProvider[]
   scanner: {
+    lastResult?: string
+    kbResult?: string
+    pollIntervalSec?: number
     enabled: boolean
     intervalSec: number
     rules: string

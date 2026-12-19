@@ -72,7 +72,11 @@ export class LocalStateStore {
   private readonly defaultKbBaseDir: string
   private cache: WorkbenchState | null = null
 
-  constructor(private readonly userDataDir: string) {
+  constructor(private readonly userDataDir: string, private readonly storage?: {
+    isEncryptionAvailable(): boolean
+    encryptString(value: string): Buffer
+    decryptString(value: Buffer): string
+  }) {
     this.dataDir = join(userDataDir, 'data')
     this.runsDir = join(userDataDir, 'runs')
     this.attachmentsDir = join(userDataDir, 'attachments')
@@ -160,6 +164,18 @@ export class LocalStateStore {
         spaces: sp.spaces,
         spaceId: sp.spaceId && sp.spaces[sp.spaceId] ? sp.spaceId : Object.keys(sp.spaces)[0]
       }
+      for (const p of merged.plugins) {
+        const key = p.config.token || ''
+        const defaults = DEFAULT_PLUGINS.find(v => v.id === p.id)
+        if (defaults && !key && !p.connected && !p.spaceId &&
+            ['orgId=your-org; tencentDocCookie=', '解析模式：API / 导出同步'].includes(p.config.extra)) {
+          p.config = { ...defaults.config }
+        }
+        if (key.startsWith('encrypted:v1:')) {
+          if (!this.storage?.isEncryptionAvailable()) throw new Error('无法解锁插件凭据，请使用原系统账户登录')
+          p.config.token = this.storage.decryptString(Buffer.from(key.slice('encrypted:v1:'.length), 'base64'))
+        }
+      }
       const standard = merged.workflows['default-rd']
       const legacy = standard?.nodes.findIndex(n => n.type === 'action' && n.id === 'deploy_dev_test')
       if (standard && legacy >= 0 && !standard.nodes.some(n => /^deploy_(dev|test|staging)$/.test(n.id))) {
@@ -198,7 +214,12 @@ export class LocalStateStore {
       guardrails: next.guardrails,
       aiEngine: next.aiEngine,
       llmProviders: next.llmProviders,
-      plugins: next.plugins,
+      plugins: next.plugins.map(p => {
+        if (!this.storage || !p.config.token) return p
+        if (!this.storage.isEncryptionAvailable()) throw new Error('系统凭据加密不可用，无法保存插件令牌')
+        const token = 'encrypted:v1:' + this.storage.encryptString(p.config.token).toString('base64')
+        return { ...p, config: { ...p.config, token } }
+      }),
       activeKbProvider: next.activeKbProvider,
       agentProfiles: next.agentProfiles
     }

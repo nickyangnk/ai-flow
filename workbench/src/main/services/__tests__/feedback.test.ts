@@ -126,8 +126,15 @@ describe('Workbench release checks', () => {
     ['v0.10.0', 'available'], ['0.9.0', 'current'], ['v0.8.10', 'current'],
     ['v1.0.0-beta', 'unavailable'], ['latest', 'unavailable']
   ])('compares %s by numeric components', async (tag_name, status) => {
-    const result = await checkWorkbenchUpdate('0.9.0', async () => Response.json({ tag_name }))
+    const result = await checkWorkbenchUpdate('0.9.0', async () => Response.json({ tag_name,
+      assets: [{ name: 'OrcaFlow-Setup-0.10.0-x64.exe', state: 'uploaded', size: 1024 }] }))
     expect(result.status).toBe(status)
+  })
+
+  it('does not offer a different version of the installer', async () => {
+    const result = await checkWorkbenchUpdate('0.9.0', async () => Response.json({ tag_name: 'v1.0.0',
+      assets: [{ name: 'OrcaFlow-Setup-0.9.0-x64.exe', state: 'uploaded', size: 1024 }] }))
+    expect(result.status).toBe('unavailable')
   })
 
   it('distinguishes absent releases and network errors from up-to-date', async () => {

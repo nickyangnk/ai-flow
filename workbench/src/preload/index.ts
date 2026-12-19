@@ -4,6 +4,8 @@ import type {
   AgentExitEvent,
   AgentOutputEvent,
   AttachmentImage,
+  PluginConfigItem,
+  SourceAction,
   VerificationInput,
   CliAgentProfile,
   ReleasePreview,
@@ -30,6 +32,12 @@ import type {
 } from '../shared/types'
 
 const orcaFlowApi = {
+  integrations: {
+    check: (id: string, config: PluginConfigItem['config']): Promise<string> => ipcRenderer.invoke('plugins:check', id, config),
+    scan: (): Promise<string> => ipcRenderer.invoke('plugins:scan'),
+    sync: (id: string): Promise<string> => ipcRenderer.invoke('plugins:sync', id),
+    action: (id: string, action: SourceAction): Promise<string> => ipcRenderer.invoke('plugins:action', id, action)
+  },
   markdown: {
     paste: (): Promise<string> => ipcRenderer.invoke('markdown:paste'),
     importFile: (): Promise<string | null> => ipcRenderer.invoke('markdown:import'),
