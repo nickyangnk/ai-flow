@@ -619,7 +619,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 <div className="space-y-1">
                   <div className="mono font-semibold text-sm">{s.repo}</div>
                   <div className="mono text-[var(--muted-foreground)]">
-                    分支: {s.branch} · Worktree: {s.worktree} · Agent: {s.agent}
+                          分支: {s.branch} · Worktree: {s.worktree || '待创建'} · Agent: {s.agent}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 select-none">

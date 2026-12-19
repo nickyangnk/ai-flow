@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { FeedbackService } from './services/feedback'
@@ -109,8 +109,27 @@ export function registerIpcHandlers(
         comment: string
         attachments?: AttachmentImage[]
       }
-    ) => engine.resumeGate(params)
+    ) => engine.resumeGate(params).catch(error => ({ ok: false, error: String(error) }))
   )
+  ipcMain.handle('engine:saveReviewDoc', (_e, approvalId: string, field: 'reqDoc' | 'solDoc', content: string) =>
+    engine.saveReviewDoc(approvalId, field, content))
+  ipcMain.handle('kb:rollback', (_e, spaceId: string, file: string) => engine.rollbackKb(spaceId, file))
+  const markdownFilters = [{ name: 'Markdown', extensions: ['md', 'markdown'] }]
+  ipcMain.handle('markdown:paste', () => clipboard.readText())
+  ipcMain.handle('markdown:import', async () => {
+    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: markdownFilters })
+    const path = result.filePaths[0]
+    if (result.canceled || !path) return null
+    if (!/\.(md|markdown)$/i.test(path) || statSync(path).size > 1024 * 1024) throw new Error('请选择不超过 1 MB 的 Markdown 文件。')
+    return readFileSync(path, 'utf8').replace(/^\uFEFF/, '')
+  })
+  ipcMain.handle('markdown:export', async (_e, content: string) => {
+    const result = await dialog.showSaveDialog({ defaultPath: '00-intake.md', filters: markdownFilters })
+    if (result.canceled || !result.filePath) return false
+    if (!/\.(md|markdown)$/i.test(result.filePath)) throw new Error('请选择 Markdown 文件扩展名。')
+    writeFileSync(result.filePath, content, 'utf8')
+    return true
+  })
   ipcMain.handle('engine:retry', async (_e, workItemId: string) => engine.retryCurrentNode(workItemId))
   ipcMain.handle('engine:pause', (_e, workItemId: string) => engine.pauseRun(workItemId))
   ipcMain.handle('engine:guiLeaseStatus', () => engine.getGuiLeaseStatus())

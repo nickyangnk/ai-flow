@@ -188,6 +188,13 @@ export class LocalStateStore {
       spaces: next.spaces,
       workflows: next.workflows
     }
+    writeJsonAtomic(this.settingsPath, settingsPart)
+    writeJsonAtomic(this.spacesPath, spacesPart)
+    this.ensureSpacesKb(next)
+    return this.saveRuntime(next)
+  }
+
+  saveRuntime(next: WorkbenchState): WorkbenchState {
     const runtimePart: RuntimePartition = {
       isDemoData: next.isDemoData,
       scanner: next.scanner,
@@ -201,11 +208,8 @@ export class LocalStateStore {
       kbHistory: next.kbHistory
     }
 
-    writeJsonAtomic(this.settingsPath, settingsPart)
-    writeJsonAtomic(this.spacesPath, spacesPart)
     writeJsonAtomic(this.runtimePath, runtimePart)
     this.cache = next
-    this.ensureSpacesKb(next)
     return next
   }
 

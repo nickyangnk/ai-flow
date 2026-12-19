@@ -1,4 +1,5 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
+import { IntakeTools } from './IntakeTools'
 import type { AttachmentImage, WorkbenchState } from '@shared/types'
 import { AttachmentStrip, extractDroppedImages, extractPastedImages } from './AttachmentStrip'
 import { ScoreBars } from './ui-meta'
@@ -19,7 +20,7 @@ interface InboxViewProps {
   onDeleteInlineComment: (id: string) => void
   onRefreshWorktreeDiff: (itemId: string, subIdx: number) => void
   onOpenTrace: (itemId: string, tab?: string) => void
-  onOpenKbFile: (relPath: string) => void
+  onOpenKbFile: (relPath: string, spaceId?: string) => void
   onGoAutopilot: () => void
 }
 
@@ -30,7 +31,8 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const [activeRepoIdx, setActiveRepoIdx] = useState(0)
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({})
   const [attachmentDrafts, setAttachmentDrafts] = useState<Record<string, AttachmentImage[]>>({})
-  const [editedDocs, setEditedDocs] = useState<Record<string, boolean>>({})
+  const [edits, setEdits] = useState<Record<string, { value: string; saving: boolean; error?: string }>>({})
+  const revisions = useRef<Record<string, number>>({})
   const [composer, setComposer] = useState<{ repo: string; line: number; text: string } | null>(null)
 
   const filterDefs = [
@@ -52,6 +54,25 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const it = curApp ? state.workItems.find((w) => w.id === curApp.itemId) || null : null
   const draftVal = curApp ? commentDrafts[curApp.id] || '' : ''
   const draftImgs = curApp ? attachmentDrafts[curApp.id] || [] : []
+  const edit = curApp ? edits[curApp.id] : undefined
+  const pendingEdit = Boolean(edit?.saving || edit?.error)
+
+  async function saveDoc(field: 'reqDoc' | 'solDoc', value: string) {
+    if (!curApp || !it) return
+    const id = curApp.id
+    const rev = (revisions.current[id] || 0) + 1
+    revisions.current[id] = rev
+    setEdits(prev => ({ ...prev, [id]: { value, saving: true } }))
+    try {
+      await window.orcaFlow.engine.saveReviewDoc(id, field, value)
+      if (rev !== revisions.current[id]) return
+      props.onUpdateDoc(it.id, field, value)
+      setEdits(prev => ({ ...prev, [id]: { value, saving: false } }))
+    } catch (err) {
+      if (rev !== revisions.current[id]) return
+      setEdits(prev => ({ ...prev, [id]: { value, saving: false, error: String(err) } }))
+    }
+  }
 
   const appendDraftImages = (appId: string, added: AttachmentImage[]): void => {
     if (added.length === 0) return
@@ -79,7 +100,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   }
 
   const submitApprove = (action: 'approve' | 'reject'): void => {
-    if (!curApp) return
+    if (!curApp || pendingEdit) return
     props.onApprove(curApp.id, action, draftVal, draftImgs)
     setCommentDrafts((prev) => ({ ...prev, [curApp.id]: '' }))
     setAttachmentDrafts((prev) => ({ ...prev, [curApp.id]: [] }))
@@ -133,6 +154,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
           </button>
           {opts.rejectLabel && (
             <button
+              disabled={pendingEdit}
               onClick={() => submitApprove('reject')}
               className="px-3.5 py-2 rounded-md border tint-warning text-xs font-medium cursor-pointer select-none shrink-0"
             >
@@ -140,6 +162,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
             </button>
           )}
           <button
+            disabled={pendingEdit}
             onClick={() => submitApprove('approve')}
             className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none shrink-0"
           >
@@ -523,14 +546,14 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
               const primaryBtnText = kbc
                 ? kbc.resolution === 'update_kb'
                   ? isKbFix
-                    ? '✓ 确认并自动更新知识库 → 唤醒 Agent 改代码'
-                    : '✓ 确认并自动同步知识库 → 生成方案'
+                    ? '确认并更新本地知识库'
+                    : '更新本地知识库并继续'
                   : kbc.resolution === 'keep_kb'
                     ? '确认维持原知识库并打回需求'
                     : '✓ 确认特例并继续流转'
                 : isReq
-                  ? '✓ 确认需求 → 生成方案'
-                  : '✓ 确认方案 → 交还 AI 编码'
+                  ? '✓ 确认需求 → 审核方案'
+                  : (it.subtasksPlan?.length || 0) > 1 ? '✓ 确认多仓方案' : '✓ 确认方案 → 交还 AI 编码'
 
               return (
                 <>
@@ -545,7 +568,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                             <span className="mono font-semibold">{kbc.targetFile}</span>
                           </div>
                           <button
-                            onClick={() => props.onOpenKbFile(kbc.targetFile)}
+                            onClick={() => props.onOpenKbFile(kbc.targetFile, it.feedback?.spaceId || it.spaceId)}
                             className="text-[var(--primary)] hover:underline cursor-pointer select-none"
                           >
                             查看本地磁盘原文档 →
@@ -554,7 +577,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                         <div className="text-[var(--muted-foreground)]">{kbc.summary}</div>
                         <div className="rounded-lg border border-[var(--border)] overflow-hidden mono text-xs">
                           <div className="px-3 py-1.5 bg-[var(--sidebar)] border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                            知识库自动更新预览 Diff（确认后真实改写磁盘文件并同步至：{state.activeKbProvider}）
+                            本地知识库变更预览 · 仅在选择更新并确认后写入
                           </div>
                           {kbc.oldLines.map((l, idx) => (
                             <div key={`o-${idx}`} className="px-3 py-1 diff-del text-[var(--error)]">
@@ -573,7 +596,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                               {
                                 k: 'update_kb',
                                 t: '✓ 以新需求为准，自动更新知识库',
-                                d: `真实改写 ${kbc.targetFile} 并同步云端`
+                                d: `更新本地 ${kbc.targetFile}，保留回滚版本`
                               },
                               {
                                 k: 'keep_kb',
@@ -610,6 +633,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                       <pre className="whitespace-pre-wrap leading-relaxed font-sans text-[var(--foreground)]">
                         {it.intakeDoc}
                       </pre>
+                      <IntakeTools text={it.intakeDoc} title={it.title} />
                       {it.attachments && it.attachments.length > 0 && (
                         <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
                           <div className="text-[11px] text-[var(--muted-foreground)]">
@@ -619,12 +643,33 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                         </div>
                       )}
                     </div>
+                    {docField === 'solDoc' && Boolean(it.subtasksPlan?.length) && (
+                      <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-3">
+                        <div className="font-semibold">待确认的仓库拆分 · {it.subtasksPlan?.length} 个仓库</div>
+                      {(it.subtasksPlan?.length || 0) > 1 && (
+                        <p>当前版本只支持单仓自动编码。确认后会保存全部仓库的分支映射，在编码节点暂停。</p>
+                      )}
+                        {it.subtasksPlan?.map(plan => (
+                          <div key={plan.repo} className="border-t border-[var(--border)] pt-2 space-y-1">
+                            <span className="mono font-semibold mr-2">{plan.repo}</span>
+                            <span className={'rounded px-1.5 py-0.5 ' + (plan.estimatedRisk === 'high' ? 'tint-error' : plan.estimatedRisk === 'medium' ? 'tint-warning' : 'tint-success')}>
+                              {{ high: '高风险', medium: '中风险', low: '低风险' }[plan.estimatedRisk]}
+                            </span>
+                            <p className="break-words leading-relaxed">{plan.summary}</p>
+                            <p className="mono text-[var(--muted-foreground)] break-all">{plan.targetFiles.join(' · ') || '目标文件待确定'}</p>
+                          </div>
+                        ))}
+                        <p className="text-[var(--muted-foreground)]">确认后按此清单生成分支映射。要调整仓库或文件，请填写修改意见并打回重写。</p>
+                      </div>
+                    )}
                     <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold flex items-center gap-2">
                           <span>AI 生成文档（可直接编辑微调）</span>
-                          {editedDocs[`${it.id}:${docField}`] && (
-                            <span className="px-1.5 py-0.5 rounded border tint-success font-normal">已微调</span>
+                          {edit && (
+                            <span role="status" className={'px-1.5 py-0.5 rounded border font-normal ' + (edit.error ? 'tint-error' : edit.saving ? 'tint-muted' : 'tint-success')}>
+                              {edit.error ? '保存失败' : edit.saving ? '保存中…' : '已写入磁盘'}
+                            </span>
                           )}
                         </span>
                         <span className="mono text-[var(--muted-foreground)]">
@@ -633,13 +678,13 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                       </div>
                       <textarea
                         rows={7}
-                        value={it[docField] || ''}
-                        onChange={(e) => {
-                          setEditedDocs((prev) => ({ ...prev, [`${it.id}:${docField}`]: true }))
-                          props.onUpdateDoc(it.id, docField, e.target.value)
-                        }}
+                        value={pendingEdit ? edit!.value : it[docField] || ''}
+                        onChange={e => void saveDoc(docField, e.target.value)}
                         className="w-full bg-[var(--background)] border border-[var(--border)] rounded-lg p-3.5 mono text-xs leading-relaxed text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"
                       />
+                      {edit?.error && <p role="alert" className="text-[var(--error)] break-all">
+                        {edit.error} <button className="underline cursor-pointer" onClick={() => void saveDoc(docField, edit.value)}>重试保存</button>
+                      </p>}
                     </div>
                   </div>
                   {renderDecisionBar({

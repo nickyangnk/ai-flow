@@ -4,11 +4,12 @@ AI 时代产品研发工作台（OrcaFlow），参考开源项目 [`stablyai/orc
 
 ## 目录结构
 
-- `workbench/` — **OrcaFlow 本地 Electron 桌面工作台（当前已完成 M1 & M2，可直接运行）**
+- `workbench/` — **OrcaFlow 本地 Electron 桌面工作台（M3 已通过本地验收，可直接运行）**
   - Electron 34 + electron-vite + React 19 + TypeScript + Tailwind CSS 4
   - 已落地能力：方案 A 轻量分表 JSON 存储、AI 执行引擎设置（LLM API / 本机 CLI 自由切换）、零硬编码多源 Agent 自动发现、Orca 式内嵌 `xterm.js` + ConPTY 真交互终端（支持 `Ctrl+V` 贴图）、审批多图粘贴、事件驱动 Workflow DAG 状态机引擎（含 6×3 权责矩阵、硬红线、桌面 GUI 互斥锁与重启恢复）
   - [意见反馈与版本更新](#意见反馈与版本更新)支持本机记录、团队收集、维护端建单和正式版本检查。
-- [工作计划与开发交接](docs/WORK_PLAN.md) — M1、M2 交付记录、反馈功能验收结果及 M3 至 M7 计划。
+  - [需求分析与方案审批](#需求分析与方案审批)支持本地 Git 仓库索引、多仓方案拆分、知识库冲突裁决与回滚。
+- [工作计划与开发交接](docs/WORK_PLAN.md) — M1 至 M3 的实现与验收记录、M4 至 M7 计划。
 - [演示指南与提词卡](docs/PRESENTATION_GUIDE.md) — 5 步演示、可选的反馈建单演示及常见问题。
 - [产品与架构设计](docs/product_and_architecture_design.md) — 自治等级、反馈流转、知识库、工作流定义与插件接口。
 - `docs/orca_workbench_prototype.html` — 高保真可交互原型（v2.3，支持独立浏览器打开及深浅色主题切换）
@@ -30,6 +31,13 @@ pnpm --dir workbench run typecheck
 pnpm --dir workbench run test
 pnpm --dir workbench run build
 ```
+
+## 需求分析与方案审批
+
+1. 在「系统设置」绑定团队空间的本地 Git 仓库，配置可用的分析引擎。在知识库的 `_meta/` 中写入业务规则。首次体验建议选 L1，并使用止于方案确认的测试流程。
+2. 点击「+ 新建」，输入标题和正文，或粘贴、导入 Markdown。腾讯文档链接会标为引用，正文需手动补充。分析会把本空间**所有绑定仓库**的目录、关键配置摘要、最近 10 条提交记录，以及需求和知识库基线交给所选模型。使用外部模型前请确认这些内容可共享。反馈任务只索引维护端指定的仓库。
+3. 在「待我处理」编辑需求和方案，看到「已写入磁盘」后再确认。规则冲突时可选择更新本地知识库、保留原规则并打回、仅本次例外。在「浏览本地 .kb/ 文件」打开变更后的规则，可回滚上次更新。
+4. 核对方案中的仓库、目标文件与风险。需要修改拆分清单时填写意见并打回重写。确认后可在 `.kb/items/{id}/` 查看 `02-solution.md` 和 `03-branches.json`。当前多仓任务在编码节点暂停，单仓任务继续按配置的工作流执行。
 
 ## 意见反馈与版本更新
 

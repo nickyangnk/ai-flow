@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, join, relative, resolve } from 'node:path'
 import YAML from 'yaml'
 import { DEFAULT_KB_DOCS } from '../../shared/seed'
@@ -7,15 +8,12 @@ import type { GuardrailsConfig, WorkflowDefinition, WorkflowNode } from '../../s
 export function ensureKbRoot(kbRootPath: string, spaceId: string): void {
   const dirs = ['_meta', '_history', 'workflows', 'items', 'releases']
   for (const d of dirs) {
-    mkdirSync(join(kbRootPath, d), { recursive: true })
+    mkdirSync(kbFilePath(kbRootPath, d), { recursive: true })
   }
   const seedDocs = DEFAULT_KB_DOCS[spaceId] || DEFAULT_KB_DOCS['default-team']
   for (const [relPath, content] of Object.entries(seedDocs)) {
-    const abs = join(kbRootPath, relPath)
-    if (!existsSync(abs)) {
-      mkdirSync(dirname(abs), { recursive: true })
-      writeFileSync(abs, content, 'utf8')
-    }
+    const abs = kbFilePath(kbRootPath, relPath)
+    if (!existsSync(abs)) writeKbFile(kbRootPath, relPath, content)
   }
 }
 
@@ -24,7 +22,8 @@ function walkFiles(dir: string, root: string, acc: string[]): void {
   for (const entry of readdirSync(dir)) {
     if (entry === '_history' || entry === '.git') continue
     const full = join(dir, entry)
-    const st = statSync(full)
+    const st = lstatSync(full)
+    if (st.isSymbolicLink()) continue
     if (st.isDirectory()) {
       walkFiles(full, root, acc)
     } else {
@@ -40,31 +39,39 @@ export function listKbFiles(kbRootPath: string, spaceId: string): string[] {
   return files.sort()
 }
 
-export function readKbFile(kbRootPath: string, relPath: string): string {
-  const abs = resolve(kbRootPath, relPath)
-  if (!abs.startsWith(resolve(kbRootPath))) {
-    throw new Error('Invalid KB path traversal')
+function kbFilePath(root: string, relPath: string): string {
+  let abs = resolve(root)
+  for (const part of relPath.split(/[\\/]/)) {
+    if (!part || part === '.' || part === '..' || /[:\0]/.test(part)) throw new Error('无效的知识库相对路径')
+    abs = join(abs, part)
+    if (lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('知识库不允许跨越符号链接')
   }
+  return abs
+}
+
+export function readKbFile(kbRootPath: string, relPath: string): string {
+  const abs = kbFilePath(kbRootPath, relPath)
   if (!existsSync(abs)) return ''
   return readFileSync(abs, 'utf8')
 }
 
 export function writeKbFile(kbRootPath: string, relPath: string, content: string): string {
-  const abs = resolve(kbRootPath, relPath)
-  if (!abs.startsWith(resolve(kbRootPath))) {
-    throw new Error('Invalid KB path traversal')
-  }
+  const abs = kbFilePath(kbRootPath, relPath)
   mkdirSync(dirname(abs), { recursive: true })
-  writeFileSync(abs, content, 'utf8')
+  const tmp = abs + '.' + randomUUID() + '.tmp'
+  writeFileSync(tmp, content, { flag: 'wx' })
+  renameSync(tmp, abs)
   return abs
 }
 
 export function applyKbConflictUpdate(
   kbRootPath: string,
   relPath: string,
-  newContent: string
+  newContent: string,
+  baseline?: string
 ): { prevContent: string; writtenPath: string } {
   const prevContent = readKbFile(kbRootPath, relPath)
+  if (baseline !== undefined && prevContent !== baseline) throw new Error('知识库原文已变更，请打回重新分析，避免覆盖他人修改。')
   const backupRel = `_history/${relPath.replace(/[\\/]/g, '__')}.v1.bak`
   if (prevContent) {
     writeKbFile(kbRootPath, backupRel, prevContent)

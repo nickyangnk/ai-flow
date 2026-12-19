@@ -97,7 +97,14 @@ export interface DiffFile {
   lines: DiffLine[]
 }
 
-export interface SubTask {
+export interface SubtaskPlan {
+  repo: string
+  summary: string
+  targetFiles: string[]
+  estimatedRisk: 'low' | 'medium' | 'high'
+}
+
+export interface SubTask extends Partial<SubtaskPlan> {
   repo: string
   repoPath?: string
   branch: string
@@ -161,6 +168,8 @@ export interface ReleaseCheck {
 }
 
 export interface WorkItem {
+  spaceId?: string
+  subtasksPlan?: SubtaskPlan[]
   feedback?: { id: string; spaceId: string }
   id: string
   type: WorkItemType
@@ -187,6 +196,7 @@ export interface ReviewScores {
 }
 
 export interface KbConflict {
+  baseline?: string
   targetFile: string
   summary: string
   oldLines: string[]
@@ -361,6 +371,7 @@ export interface PluginConfigItem {
 }
 
 export interface KbHistoryRecord {
+  appliedContent?: string
   version: number
   prevContent: string
   updatedBy: string
@@ -410,6 +421,7 @@ export interface NodeExecutionRecord {
 }
 
 export interface WorkflowRunRecord {
+  pendingConflict?: KbConflict
   runId: string
   workItemId: string
   workflowKey: string

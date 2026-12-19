@@ -141,7 +141,7 @@ export function buildCliArgs(
   }
 
   const mapped = profile.argsTemplate.map((arg) =>
-    profile.stdinPrompt ? arg : arg.replace(/\{prompt\}/g, prompt)
+    profile.stdinPrompt ? arg : arg.replace(/\{prompt\}/g, () => prompt)
   )
 
   if (baseArgs.length > 0) {

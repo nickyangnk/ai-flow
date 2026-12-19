@@ -11,10 +11,14 @@ import type {
 import { startCliAgentRun, stopCliAgentRun } from '../services/agent-runner'
 import { listKbFiles, readKbFile } from '../services/kb-service'
 import { callLlmCompletion } from '../services/llm-client'
+import type { RepoIndex } from '../services/repo-indexer'
 
 export type AiTaskRole = 'analysis' | 'coding' | 'reviewer'
 
 export interface AiExecutionRequest {
+  repoIndex?: RepoIndex[]
+  tencentDocLinks?: string[]
+  kbMeta?: ReturnType<typeof readMetaKbContext>
   runId: string
   stepIndex: number
   node: WorkflowNode
@@ -78,16 +82,12 @@ export function extractJsonObject(raw: string): Record<string, unknown> | undefi
   return undefined
 }
 
-export function readMetaKbContext(space: TeamSpace): Array<{ file: string; content: string }> {
-  try {
-    const files = listKbFiles(space.kbPath, space.id).filter((f) => f.startsWith('_meta/'))
-    return files.slice(0, 8).map((file) => ({
-      file,
-      content: readKbFile(space.kbPath, file).slice(0, 4000)
-    }))
-  } catch {
-    return []
-  }
+export function readMetaKbContext(space: TeamSpace): Array<{ file: string; content: string; truncated: boolean }> {
+  const files = listKbFiles(space.kbPath, space.id).filter(f => /^_meta\/.+\.md$/i.test(f))
+  return files.slice(0, 8).map(file => {
+    const text = readKbFile(space.kbPath, file)
+    return { file, content: text.slice(0, 4000), truncated: text.length > 4000 }
+  })
 }
 
 function resolveEngineSelection(
@@ -133,7 +133,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
   const contextPath = join(req.stepDir, 'context.json')
   const resultPath = join(req.stepDir, 'result.json')
 
-  const kbMeta = readMetaKbContext(req.space)
+  const kbMeta = req.kbMeta ?? readMetaKbContext(req.space)
   const handoffContext = {
     protocolVersion: 'orca-run/v1',
     runId: req.runId,
@@ -160,6 +160,8 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
     },
     feedbackNote: req.feedbackNote || null,
     kbMetaFiles: kbMeta.map((k) => k.file),
+    repoIndex: req.repoIndex,
+    tencentDocLinks: req.tencentDocLinks,
     createdAt: new Date().toISOString()
   }
   writeFileSync(contextPath, JSON.stringify(handoffContext, null, 2), 'utf8')
@@ -246,7 +248,14 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
 
   const engineLabel = `cli:${profile.id}`
   const cliRunId = `eng-${req.runId}-${req.stepIndex}-${Date.now()}`
-  const combinedPrompt = `${req.systemPrompt}\n\n---\n\n${req.userPrompt}`
+  let combinedPrompt = `${req.systemPrompt}\n\n---\n\n${req.userPrompt}`
+  // CLI profiles without stdin cannot reliably pass multi-line repository data through cmd.exe.
+  const useFile = !profile.stdinPrompt && (process.platform === 'win32' || combinedPrompt.length > 24000)
+  if (useFile) {
+    const promptPath = join(req.stepDir, 'prompt.md')
+    writeFileSync(promptPath, combinedPrompt, 'utf8')
+    combinedPrompt = '请读取任务文件 ' + promptPath + ' 并按其中约定返回结果。'
+  }
   const safeCwd = req.cwd && existsSync(req.cwd) ? req.cwd : req.space.kbPath
   req.onLog('info', `正在调度本地 CLI Agent (${profile.name})，工作目录：${safeCwd}`)
 
@@ -284,7 +293,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
       profile,
       cwd: safeCwd,
       prompt: combinedPrompt,
-      extraDirs: req.extraDirs,
+      extraDirs: useFile ? [...req.extraDirs, req.stepDir] : req.extraDirs,
       extraEnv: req.extraEnv,
       onOutput: (evt) => {
         if (evt.stream === 'stdout') stdout += evt.text

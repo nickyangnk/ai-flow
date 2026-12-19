@@ -32,6 +32,8 @@ import { ReleaseView } from './components/ReleaseView'
 import { SettingsView } from './components/SettingsView'
 import { StudioView } from './components/StudioView'
 import { WorkbenchTools } from './components/WorkbenchTools'
+import { IntakeTools } from './components/IntakeTools'
+import { kbHistoryKey } from '@shared/intake'
 
 type MainView = 'autopilot' | 'inbox' | 'board' | 'release' | 'studio' | 'plugins' | 'settings' | 'trace'
 
@@ -99,6 +101,7 @@ export function App(): React.JSX.Element {
 
   // Real .kb/ drawer state
   const [kbDrawerOpen, setKbDrawerOpen] = useState(false)
+  const [kbSpaceId, setKbSpaceId] = useState('')
   const [kbFiles, setKbFiles] = useState<string[]>([])
   const [kbSelectedFile, setKbSelectedFile] = useState<string>('')
   const [kbFileContent, setKbFileContent] = useState<string>('')
@@ -242,18 +245,21 @@ export function App(): React.JSX.Element {
   }, [])
 
   const curSpace = state.spaces[state.spaceId] || Object.values(state.spaces)[0]
+  const kbSpace = state.spaces[kbSpaceId] || curSpace
+  const historyFor = (path: string) => state.kbHistory[kbHistoryKey(kbSpace.id, path)] || state.kbHistory[path]
+  const snapshot = historyFor(kbSelectedFile)
 
   // Refresh .kb/ files from disk
   const refreshKbFiles = useCallback(
-    async (selectRel?: string) => {
-      if (!hasApi() || !curSpace) return
+    async (space: TeamSpace, selectRel?: string) => {
+      if (!hasApi() || !space) return
       try {
-        const files = await window.orcaFlow.kb.list(curSpace.kbPath, curSpace.id)
+        const files = await window.orcaFlow.kb.list(space.kbPath, space.id)
         setKbFiles(files)
         const target = selectRel && files.includes(selectRel) ? selectRel : files[0] || ''
         setKbSelectedFile(target)
         if (target) {
-          const content = await window.orcaFlow.kb.read(curSpace.kbPath, target)
+          const content = await window.orcaFlow.kb.read(space.kbPath, target)
           setKbFileContent(content)
         } else {
           setKbFileContent('')
@@ -263,46 +269,54 @@ export function App(): React.JSX.Element {
         showToast(`读取 .kb/ 目录失败: ${err instanceof Error ? err.message : String(err)}`, 'warn')
       }
     },
-    [curSpace, showToast]
+    [showToast]
   )
 
   const openKbDrawer = useCallback(
-    (relPath?: string) => {
+    (relPath?: string, spaceId?: string) => {
+      const space = spaceId ? state.spaces[spaceId] : curSpace
+      if (!space) return showToast('找不到工作项所属团队空间', 'warn')
+      setKbSpaceId(space.id)
+      setKbFiles([])
+      setKbSelectedFile('')
+      setKbFileContent('')
       setKbDrawerOpen(true)
-      void refreshKbFiles(relPath)
+      void refreshKbFiles(space, relPath)
     },
-    [refreshKbFiles]
+    [curSpace, state.spaces, refreshKbFiles, showToast]
   )
 
   const selectKbFile = async (relPath: string): Promise<void> => {
     setKbSelectedFile(relPath)
     setKbEditing(false)
-    if (hasApi() && curSpace) {
-      const content = await window.orcaFlow.kb.read(curSpace.kbPath, relPath)
+    if (hasApi() && kbSpace) {
+      const content = await window.orcaFlow.kb.read(kbSpace.kbPath, relPath)
       setKbFileContent(content)
     }
   }
 
   const saveKbFileManual = async (): Promise<void> => {
-    if (!hasApi() || !curSpace || !kbSelectedFile) return
-    await window.orcaFlow.kb.write(curSpace.kbPath, kbSelectedFile, kbFileContent)
+    if (!hasApi() || !kbSpace || !kbSelectedFile) return
+    try {
+      await window.orcaFlow.kb.write(kbSpace.kbPath, kbSelectedFile, kbFileContent)
+    } catch (error) {
+      showToast(String(error), 'warn')
+      return
+    }
     setKbEditing(false)
     showToast(`已写入真实磁盘文件：${kbSelectedFile}`, 'success')
   }
 
   const rollbackKbFile = async (relPath: string): Promise<void> => {
-    const rec = state.kbHistory[relPath]
-    if (!rec) return
-    if (hasApi() && curSpace) {
-      await window.orcaFlow.kb.write(curSpace.kbPath, relPath, rec.prevContent)
+    if (!hasApi() || !kbSpace) return
+    try {
+      const previous = await window.orcaFlow.kb.rollback(kbSpace.id, relPath)
+      setKbFileContent(previous)
+      setKbEditing(false)
+      showToast('已回滚 ' + relPath, 'success')
+    } catch (error) {
+      showToast(String(error), 'warn')
     }
-    setKbFileContent(rec.prevContent)
-    updateState((prev) => {
-      const nextHist = { ...prev.kbHistory }
-      delete nextHist[relPath]
-      return { ...prev, kbHistory: nextHist }
-    })
-    showToast(`已将 ${relPath} 一键回滚至上一版本 (v${rec.version - 1})`, 'success')
   }
 
   // Navigation helpers
@@ -595,7 +609,9 @@ export function App(): React.JSX.Element {
         return
       }
       showToast(
-        action === 'approve'
+        action === 'approve' && app.kbConflict?.resolution === 'keep_kb'
+          ? '已保留原知识库，正在按基线重新分析'
+          : action === 'approve'
           ? `${item.id} 审批通过，Workflow 引擎已继续推进下一节点`
           : `${item.id} 已打回，Workflow 引擎正携带意见回退上游 Agent 重做`,
         action === 'approve' ? 'success' : 'warn'
@@ -1315,7 +1331,7 @@ export function App(): React.JSX.Element {
     }
     const repos = newItemRepos.length > 0 ? newItemRepos : [curSpace.repos[0]?.name || 'default-repo']
     const prefix = newItemType === 'prod_defect' ? 'BUG' : newItemType === 'ticket' ? 'TICKET' : 'TASK'
-    const id = `${prefix}-${Math.floor(200 + Math.random() * 799)}`
+    const id = prefix + '-' + crypto.randomUUID().slice(0, 8).toUpperCase()
     const imgNotes =
       newItemImages.length > 0
         ? `\n\n### 附件图片 (${newItemImages.length} 张)\n${newItemImages.map((img, i) => `${i + 1}. ${img.name} (${img.path})`).join('\n')}`
@@ -1324,6 +1340,7 @@ export function App(): React.JSX.Element {
       id,
       type: newItemType,
       source: '手动新建',
+      spaceId: curSpace.id,
       title: newItemTitle.trim(),
       stageIdx: 1,
       env: 'none',
@@ -1821,7 +1838,7 @@ export function App(): React.JSX.Element {
               onSelectApproval={setSelectedApprovalId}
               onApprove={(id, act, comment, atts) => void handleApprove(id, act, comment, atts)}
               onUpdateDoc={(itemId, field, value) =>
-                updateState((prev) => ({
+                setState((prev) => ({
                   ...prev,
                   workItems: prev.workItems.map((w) => (w.id === itemId ? { ...w, [field]: value } : w))
                 }))
@@ -1850,7 +1867,7 @@ export function App(): React.JSX.Element {
               }
               onRefreshWorktreeDiff={(itemId, subIdx) => void handleRefreshWorktreeDiff(itemId, subIdx)}
               onOpenTrace={openTrace}
-              onOpenKbFile={(relPath) => openKbDrawer(relPath)}
+              onOpenKbFile={openKbDrawer}
               onGoAutopilot={() => setView('autopilot')}
             />
           )}
@@ -1877,7 +1894,7 @@ export function App(): React.JSX.Element {
               onJumpToApproval={jumpToApproval}
               onStartWorkflow={(id) => {
                 if (!hasApi()) return
-                void window.orcaFlow.engine.start(id, curSpace.defaultWorkflowId).then((r) => {
+                void window.orcaFlow.engine.start(id).then((r) => {
                   if (!r.ok) showToast(`启动失败：${r.error}`, 'warn')
                   else showToast(`已启动工作流：${r.run?.workflowName}`, 'success')
                 })
@@ -2096,12 +2113,12 @@ export function App(): React.JSX.Element {
             <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
                 <div className="font-semibold text-sm">本地知识库浏览器（真实磁盘 .kb/）</div>
-                <div className="mono text-[var(--muted-foreground)] truncate mt-0.5">{curSpace.kbPath}</div>
+                <div className="mono text-[var(--muted-foreground)] truncate mt-0.5">{kbSpace.kbPath}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0 select-none">
                 <button
                   onClick={() => {
-                    if (hasApi()) void window.orcaFlow.shell.openPath(curSpace.kbPath)
+                    if (hasApi()) void window.orcaFlow.shell.openPath(kbSpace.kbPath)
                   }}
                   className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
                 >
@@ -2128,7 +2145,7 @@ export function App(): React.JSX.Element {
             <div className="flex-1 min-h-0 grid grid-cols-12">
               <div className="col-span-4 border-r border-[var(--border)] bg-[var(--background)] overflow-y-auto p-3 space-y-1 text-xs">
                 {kbFiles.map((f) => {
-                  const hasHist = Boolean(state.kbHistory[f])
+                  const hasHist = Boolean(historyFor(f))
                   return (
                     <button
                       key={f}
@@ -2150,12 +2167,12 @@ export function App(): React.JSX.Element {
                 <div className="flex items-center justify-between gap-2">
                   <span className="mono font-semibold">{kbSelectedFile || '未选择文件'}</span>
                   <div className="flex items-center gap-2 select-none">
-                    {kbSelectedFile && state.kbHistory[kbSelectedFile] && (
+                    {kbSelectedFile && snapshot && !kbEditing && (
                       <button
                         onClick={() => void rollbackKbFile(kbSelectedFile)}
                         className="px-2.5 py-1 rounded border tint-warning font-medium cursor-pointer"
                       >
-                        ↩ 一键回滚至 v{state.kbHistory[kbSelectedFile].version - 1}
+                        ↩ 一键回滚至 v{snapshot.version - 1}
                       </button>
                     )}
                     {kbEditing ? (
@@ -2175,11 +2192,15 @@ export function App(): React.JSX.Element {
                     )}
                   </div>
                 </div>
-                {kbSelectedFile && state.kbHistory[kbSelectedFile] && (
+                {kbSelectedFile.endsWith('/00-intake.md') && (
+                  <IntakeTools key={kbSelectedFile} text={kbFileContent} onAppend={text => {
+                    setKbEditing(true)
+                    setKbFileContent(prev => [prev, text].filter(Boolean).join('\n\n'))
+                  }} />
+                )}
+                {kbSelectedFile && snapshot && (
                   <div className="p-2.5 rounded-lg border tint-success">
-                    最近自动更新：由 <b>{state.kbHistory[kbSelectedFile].updatedBy}</b> 于{' '}
-                    {state.kbHistory[kbSelectedFile].time} 写回磁盘，并同步至{' '}
-                    <b>{state.kbHistory[kbSelectedFile].syncedTo}</b>。
+                    最近由 <b>{snapshot.updatedBy}</b> 于 {snapshot.time} 更新本地文件。
                   </div>
                 )}
                 <textarea
@@ -2201,7 +2222,7 @@ export function App(): React.JSX.Element {
           onClick={() => setShowNewItemModal(false)}
         >
           <div
-            className="w-full max-w-lg rounded-xl bg-[var(--card)] border border-[var(--border)] p-5 space-y-4 text-xs shadow-2xl"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl bg-[var(--card)] border border-[var(--border)] p-5 space-y-4 text-xs shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-between items-center">
@@ -2268,6 +2289,9 @@ export function App(): React.JSX.Element {
                   placeholder="补充业务规则、腾讯文档链接、边界条件，可直接 Ctrl+V 连续粘贴多张需求/Bug 截图..."
                   className="w-full mt-1 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]"
                 />
+                <IntakeTools text={newItemDesc} title={newItemTitle} onAppend={text =>
+                  setNewItemDesc(prev => [prev, text].filter(Boolean).join('\n\n'))
+                } />
                 {newItemImages.length > 0 && (
                   <div className="mt-2 space-y-1">
                     <div className="text-[11px] text-[var(--muted-foreground)]">
@@ -2284,7 +2308,8 @@ export function App(): React.JSX.Element {
                 )}
               </div>
               <div>
-                <label className="text-[var(--muted-foreground)]">涉及代码仓库（可多选，将自动派生 Worktree）</label>
+                <label className="text-[var(--muted-foreground)]">初选仓库（可多选，方案确认时确定最终清单）</label>
+                <p className="text-xs text-[var(--muted-foreground)]">分析时会将本空间所有绑定仓库的目录、关键配置摘要、近期提交和知识库基线交给所选模型。</p>
                 <div className="mt-1.5 flex flex-wrap gap-2">
                   {curSpace.repos.map((r) => {
                     const checked = newItemRepos.includes(r.name)

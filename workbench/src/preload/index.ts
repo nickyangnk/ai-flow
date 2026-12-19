@@ -29,6 +29,11 @@ import type {
 } from '../shared/types'
 
 const orcaFlowApi = {
+  markdown: {
+    paste: (): Promise<string> => ipcRenderer.invoke('markdown:paste'),
+    importFile: (): Promise<string | null> => ipcRenderer.invoke('markdown:import'),
+    exportFile: (content: string): Promise<boolean> => ipcRenderer.invoke('markdown:export', content)
+  },
   feedback: {
     submit: (input: FeedbackInput): Promise<{ id: string; warning?: string }> => ipcRenderer.invoke('feedback:submit', input),
     history: (): Promise<Array<FeedbackReport & { delivered: boolean }>> => ipcRenderer.invoke('feedback:history'),
@@ -47,6 +52,8 @@ const orcaFlowApi = {
     openReleases: (): Promise<void> => ipcRenderer.invoke('workbench:releases')
   },
   engine: {
+    saveReviewDoc: (approvalId: string, field: 'reqDoc' | 'solDoc', content: string): Promise<void> =>
+      ipcRenderer.invoke('engine:saveReviewDoc', approvalId, field, content),
     start: (
       workItemId: string,
       workflowKey?: string
@@ -232,6 +239,7 @@ const orcaFlowApi = {
     }): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('git:createReleaseTag', params)
   },
   kb: {
+    rollback: (spaceId: string, file: string): Promise<string> => ipcRenderer.invoke('kb:rollback', spaceId, file),
     list: (kbRootPath: string, spaceId: string): Promise<string[]> =>
       ipcRenderer.invoke('kb:list', kbRootPath, spaceId),
     read: (kbRootPath: string, relPath: string): Promise<string> =>

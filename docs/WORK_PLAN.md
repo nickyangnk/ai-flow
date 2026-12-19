@@ -1,6 +1,6 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **2026-12-18 更新**　M1、M2 及意见反馈与版本检查已完成。下一里程碑为 M3。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3 节。
+> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 已实现并通过本地验收，仍需用真实模型评估分析质量。下一开发里程碑为 M4。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3 和 4.3 节。
 >
 > - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
@@ -36,7 +36,7 @@
    - 真桌面 GUI 操控通过全局互斥锁 `DesktopGuiLeaseManager`（容量 = 1，已在 M2 实现）防抢键鼠，L3 暂不优先展开。
 6. **开发与验证规范**：
    - 每次改动后必须通过 `pnpm --dir workbench run typecheck`、`pnpm --dir workbench run test`、`pnpm --dir workbench run build`；
-   - Windows 可双击 `workbench/start-dev.bat` 或运行 `pnpm --dir workbench dev`。本次环境下 Electron 从项目原路径启动时异常退出，使用临时英文目录中的同版本 Electron 并指定 `ELECTRON_EXEC_PATH` 后成功启动。此设置仅对本次进程生效。
+   - Windows 可双击 `workbench/start-dev.bat` 或运行 `pnpm --dir workbench dev`。本机迁至 `C:\work\ai-contest\ai-flow\ai-flow` 后已验证项目自带的 Electron 能正常启动。
 
 ---
 
@@ -67,22 +67,29 @@
 
 **后续开发入口**　[侧栏与弹窗](../workbench/src/renderer/src/components/WorkbenchTools.tsx) · [反馈收集与建单](../workbench/src/main/services/feedback.ts) · [主进程巡检](../workbench/src/main/ipc-handlers.ts) · [客户端版本检查](../workbench/src/main/services/workbench-update.ts)
 
-## 三、待执行工作计划（M3 → M7）
+## 三、阶段进度与工作计划（M3 → M7）
 
-> **当前下一个待执行里程碑：M3**
+> **M3 待补真实模型验收，下一开发里程碑为 M4。**
 
 ### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
 
 - **目标**：让新建真实任务后的「读代码仓 → 读 `.kb/` 基线 → 生成结构化需求/方案与多仓库子任务清单 → 真实冲突检测与同步」达到日常可用精度。
 - **具体任务**：
-  - [ ] **M3.1 代码仓轻量索引器**（`src/main/services/repo-indexer.ts`）：扫描团队空间绑定的本地 Git 仓库目录树（忽略 `node_modules/.git/dist`）、关键配置文件（`package.json` / `pom.xml` / `go.mod` / `README.md`）与最近 10 条 `git log`，生成紧凑上下文注入 `analysis` 节点 Prompt，避免模型盲猜仓库结构。
-  - [ ] **M3.2 需求文档与腾讯文档链接预处理**：在新建任务或 `00-intake.md` 中自动识别 `docs.qq.com` 腾讯文档链接并标记在上下文中（支持用户一键粘贴/导入导出 Markdown 正文，预留 M7 自动拉取接口）。
-  - [ ] **M3.3 结构化多仓库拆分协议**：升级 `analysis` 节点输出 JSON 契约，支持输出 `subtasksPlan: Array<{ repo, summary, targetFiles, estimatedRisk }>`；方案确认通过后，自动按拆分清单更新 `workItem.subtasks` 并写入 `.kb/items/{id}/02-solution.md` 与 `03-branches.json`。
-  - [ ] **M3.4 在线编辑实时写盘 + 冲突闭环增强**：在「待我处理」直接编辑 `01-requirement.md` / `02-solution.md` 时同步写回本地 `.kb/` 磁盘文件；测试并验证「冲突检测 → 人工三选一裁决 → 更新 `.kb/` → 一键回滚」全链路。
-  - [ ] **M3.5 单元测试与手测验收**：为 `repo-indexer.ts`、`subtasksPlan` 解析及 `.kb/` 实时同步补全 Vitest 测试。
+  - [x] **M3.1 代码仓轻量索引器**（`src/main/services/repo-indexer.ts`）：扫描团队空间绑定的本地 Git 仓库目录树（忽略 `node_modules/.git/dist`）、关键配置文件（`package.json` / `pom.xml` / `go.mod` / `README.md`）与最近 10 条 `git log`，生成紧凑上下文注入 `analysis` 节点 Prompt，避免模型盲猜仓库结构。
+  - [x] **M3.2 需求文档与腾讯文档链接预处理**：在新建任务或 `00-intake.md` 中自动识别 `docs.qq.com` 腾讯文档链接并标记在上下文中（支持用户一键粘贴/导入导出 Markdown 正文，预留 M7 自动拉取接口）。
+  - [x] **M3.3 结构化多仓库拆分协议**：升级 `analysis` 节点输出 JSON 契约，支持输出 `subtasksPlan: Array<{ repo, summary, targetFiles, estimatedRisk }>`；方案确认通过后，自动按拆分清单更新 `workItem.subtasks` 并写入 `.kb/items/{id}/02-solution.md` 与 `03-branches.json`。
+  - [x] **M3.4 在线编辑实时写盘 + 冲突闭环增强**：在「待我处理」直接编辑 `01-requirement.md` / `02-solution.md` 时同步写回本地 `.kb/` 磁盘文件；测试并验证「冲突检测 → 人工三选一裁决 → 更新 `.kb/` → 一键回滚」全链路。
+  - [x] **M3.5 单元测试与本地桌面验收**：为 `repo-indexer.ts`、`subtasksPlan` 解析及 `.kb/` 实时同步补全 Vitest 测试。
+  - [ ] **真实模型验收**　在测试空间选用可用的 API 或 CLI 分析引擎，使用下方导出需求及冲突基线核对生成内容、仓库归属、目标文件和变更范围。测试工作流止于方案确认。
 - **验收标准**：在绑定了真实本地 Git 仓库的空间里新建一个真实需求，AI 读完真实目录结构与 `.kb/_meta/` 后产出贴合项目的需求文档、技术方案与多仓子任务拆分；若刻意构造与 `.kb/_meta/` 冲突的规则，系统准确给出 Diff 并在确认后真实改写磁盘文档且可回滚。
 
 ---
+
+**M3 本地验证记录（2026-12-19）**
+
+- `typecheck`、`test`、`build` 通过，共 45 项测试，含 [13 项 M3 用例](../workbench/src/main/services/__tests__/analysis.test.ts)。覆盖三种裁决、跨空间反馈隔离、拒绝覆盖外部修改和高危仓库审批。
+- 在隔离的 Electron 用户目录中绑定本项目和临时 API 仓库，新建「看板支持 XLSX 导出」并保留 CSV。核实分析请求包含两个仓库摘要、腾讯文档引用及「仅允许 CSV」基线。使用本地模拟响应，验证需求和方案编辑写盘、两仓拆分、规则更新及回滚。未调用外部模型，尚未评价模型独立识别冲突的准确率。
+- [分析契约](../workbench/src/main/services/analysis.ts)与[工作流执行](../workbench/src/main/engine/workflow-engine.ts)已接通。方案确认生成的 `03-branches.json` 记录计划分支，实际创建前 Worktree 路径为空。当前多仓任务在编码节点暂停，M4.1 接入并发调度后替换该暂停逻辑及对应测试。
 
 ### M4：多仓库 Worktree 并行编码 + 异构 AI 审查（编审分离）+ 人工 Diff 审核
 
@@ -147,5 +154,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读仓库内的 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M1、M2 和反馈建单入口已完成。请按计划执行 M3，确保反馈工作项也能使用绑定空间的代码仓和知识库。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读仓库内的 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 已通过本地验收，有可用引擎时补做真实模型验收。请按计划开发 M4，从 03-branches.json 与已确认的 subtasks 接入多仓 Worktree 调度，保留反馈仓库隔离和人工审核。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

@@ -107,7 +107,7 @@ export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationRe
 
   // Hard Guardrail 3: High-risk repo or high-risk file path
   if (guardrails.highRiskPaths) {
-    const highRiskRepo = workItem.subtasks.find((st) =>
+    const highRiskRepo = [...workItem.subtasks, ...(workItem.subtasksPlan || [])].find((st) =>
       spaceRepos.some((r) => r.name === st.repo && r.highRisk)
     )
     if (highRiskRepo) {

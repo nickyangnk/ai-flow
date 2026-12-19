@@ -5,7 +5,6 @@ import type {
   AttachmentImage,
   DesktopGuiLeaseStatus,
   EngineRunLogEvent,
-  KbConflict,
   NodeExecutionRecord,
   ReviewScores,
   WorkbenchState,
@@ -18,9 +17,12 @@ import { getActiveRunIds, runWorktreeCommand, stopCliAgentRun } from '../service
 import type { LocalStateStore } from '../services/db-store'
 import { executeDeployAdapter } from '../services/deploy-service'
 import { createGitWorktree, getWorktreeDiff } from '../services/git-worktree'
-import { applyKbConflictUpdate, writeKbFile } from '../services/kb-service'
+import { applyKbConflictUpdate, readKbFile, writeKbFile } from '../services/kb-service'
+import { analysisPrompt, parseAnalysis, prepareSolution, writeBranchPlan } from '../services/analysis'
+import { indexRepositories } from '../services/repo-indexer'
+import { kbHistoryKey, tencentDocLinks } from '../../shared/intake'
 import { executeAiNode, readMetaKbContext } from './ai-executor'
-import { evaluateGatePolicy } from './policy-evaluator'
+import { evaluateGatePolicy, resolveGateKind } from './policy-evaluator'
 import { DesktopGuiLeaseManager, WorkerPool } from './resource-coordinator'
 
 function nowTime(): string {
@@ -135,6 +137,9 @@ export class WorkflowEngine {
     const item = state.workItems.find((w) => w.id === workItemId)
     if (!item) return { ok: false, error: `未找到工作项 ${workItemId}` }
 
+    const spaceId = item.feedback?.spaceId || item.spaceId || state.spaceId
+    if (!state.spaces[spaceId]) return { ok: false, error: '工作项所属团队空间不存在' }
+    if (!workflowKey) workflowKey = state.spaces[spaceId].defaultWorkflowId || 'default-rd'
     if (item.feedback) {
       const bound = state.spaces[item.feedback.spaceId]
       if (!bound?.repos.some(r => r.localPath === item.subtasks[0]?.repoPath)) {
@@ -171,6 +176,7 @@ export class WorkflowEngine {
     this.mutateState((prev) => ({
       ...prev,
       approvals: prev.approvals.filter((a) => a.itemId !== workItemId),
+      workItems: prev.workItems.map(w => w.id === workItemId ? { ...w, spaceId } : w),
       workflowRuns: { ...prev.workflowRuns, [workItemId]: run }
     }))
 
@@ -234,6 +240,42 @@ export class WorkflowEngine {
     return { ok: true }
   }
 
+  saveReviewDoc(approvalId: string, field: 'reqDoc' | 'solDoc', content: string): void {
+    const state = this.store.load()
+    const approval = state.approvals.find(a => a.id === approvalId)
+    const item = state.workItems.find(w => w.id === approval?.itemId)
+    if (!approval || !item || !['reqDoc', 'solDoc'].includes(field)) throw new Error('审批已结束，请刷新工作项。')
+    const space = state.spaces[item.feedback?.spaceId || item.spaceId || state.spaceId]
+    if (!space) throw new Error('未找到工作项的知识库。')
+    const file = 'items/' + item.id + '/' + (field === 'reqDoc' ? '01-requirement.md' : '02-solution.md')
+    if (existsSync(join(space.kbPath, file)) && readKbFile(space.kbPath, file) !== item[field]) {
+      throw new Error('磁盘文档已变化，请先核对 ' + file)
+    }
+    writeKbFile(space.kbPath, file, content)
+    this.store.saveRuntime({ ...state, workItems: state.workItems.map(w => w.id === item.id ? { ...w, [field]: content } : w) })
+  }
+
+  rollbackKb(spaceId: string, file: string): string {
+    const state = this.store.load()
+    const space = state.spaces[spaceId]
+    const scoped = kbHistoryKey(spaceId, file)
+    const key = state.kbHistory[scoped] ? scoped : file
+    const snapshot = state.kbHistory[key]
+    if (!space || !snapshot) throw new Error('未找到可回滚的版本。')
+    if (snapshot.appliedContent !== undefined && readKbFile(space.kbPath, file) !== snapshot.appliedContent) {
+      throw new Error('文件已有后续修改，未执行回滚。')
+    }
+    writeKbFile(space.kbPath, file, snapshot.prevContent)
+    const kbHistory = { ...state.kbHistory }
+    delete kbHistory[key]
+    const log = { time: nowTime(), file, action: '回滚知识库', note: '恢复至 v' + (snapshot.version - 1) }
+    this.mutateState(prev => ({
+      ...prev, kbHistory,
+      workItems: prev.workItems.map(w => w.id === snapshot.updatedBy ? { ...w, kbLogs: [log, ...w.kbLogs] } : w)
+    }))
+    return snapshot.prevContent
+  }
+
   async resumeGate(params: {
     workItemId: string
     action: 'approve' | 'reject'
@@ -251,33 +293,51 @@ export class WorkflowEngine {
 
     const { wf } = this.getWorkflowForRun(state, run.workflowKey)
     const curNode = wf.nodes[run.currentNodeIndex]
-    const space = item.feedback ? state.spaces[item.feedback.spaceId] : state.spaces[state.spaceId] || Object.values(state.spaces)[0]
-    if (!space) return { ok: false, error: '反馈所属空间不存在。' }
+    const space = state.spaces[item.feedback?.spaceId || item.spaceId || state.spaceId]
+    if (!space) return { ok: false, error: '工作项所属空间不存在。' }
 
-    // Handle real .kb/ conflict update if approved with update_kb
+    if (!app || !curNode || curNode.type !== 'gate' || !['paused_human', 'paused_escalated'].includes(run.status)) {
+      return { ok: false, error: '审批状态已变化，请刷新重试。' }
+    }
+
+    const conflict = app.kbConflict
     let effectiveAction = action
     let kbPrevContent = ''
     let kbSyncNote = ''
-    if (action === 'approve' && app?.kbConflict) {
-      if (app.kbConflict.resolution === 'update_kb') {
-        const res = applyKbConflictUpdate(
-          space.kbPath,
-          app.kbConflict.targetFile,
-          app.kbConflict.updatedDocContent
-        )
+    const confirmingSolution = action === 'approve' && conflict?.resolution !== 'keep_kb' &&
+      resolveGateKind(curNode) === 'solution_confirm'
+    let approved = confirmingSolution ? prepareSolution(item, space, state.aiEngine.defaultCliId) : item
+    if (action === 'approve' && conflict?.resolution !== 'keep_kb' && item.subtasksPlan &&
+        (resolveGateKind(curNode) === 'requirement_confirm' || conflict?.resolution === 'exception_only') &&
+        readKbFile(space.kbPath, 'items/' + item.id + '/01-requirement.md') !== item.reqDoc) {
+      throw new Error('磁盘需求已变更，请先核对 01-requirement.md 再确认')
+    }
+    if (action === 'approve' && conflict) {
+      if (conflict.resolution === 'update_kb') {
+        if (conflict.baseline === undefined || !conflict.targetFile.startsWith('_meta/')) {
+          return { ok: false, error: '缺少可验证的基线，请打回重新分析。' }
+        }
+        const res = applyKbConflictUpdate(space.kbPath, conflict.targetFile, conflict.updatedDocContent, conflict.baseline)
         kbPrevContent = res.prevContent
-        kbSyncNote = `已自动更新磁盘 ${app.kbConflict.targetFile} 并同步至 ${state.activeKbProvider}`
-      } else if (app.kbConflict.resolution === 'keep_kb') {
+        kbSyncNote = '已更新本地知识库 ' + conflict.targetFile
+      } else if (conflict.resolution === 'keep_kb') {
         effectiveAction = 'reject'
+        kbSyncNote = '保留知识库 ' + conflict.targetFile + '，按原基线修订需求和方案：' + conflict.summary
+      } else {
+        kbSyncNote = '仅本次特例，保留 ' + conflict.targetFile + '：' + (comment.trim() || conflict.summary)
+        const reqDoc = item.reqDoc + '\n\n## 本次特例\n' + kbSyncNote
+        writeKbFile(space.kbPath, 'items/' + item.id + '/01-requirement.md', reqDoc)
+        approved = { ...approved, reqDoc }
       }
     }
+    if (confirmingSolution) writeBranchPlan(approved, space)
 
     // Persist human feedback + attachment paths for upstream AI agent on reject
     const attText =
       attachments.length > 0
         ? `\n附件图片：\n${attachments.map((a, i) => `${i + 1}. ${a.name} (${a.path})`).join('\n')}`
         : ''
-    const fullNote = `${comment || ''}${attText}`.trim()
+    const fullNote = [kbSyncNote, comment, attText].filter(Boolean).join('\n').trim()
 
     if (effectiveAction === 'reject') {
       writeFileSync(
@@ -313,13 +373,15 @@ export class WorkflowEngine {
       if (!curRun) return prev
       const nextKbHistory = { ...prev.kbHistory }
       if (action === 'approve' && app?.kbConflict && app.kbConflict.resolution === 'update_kb') {
-        const oldVer = nextKbHistory[app.kbConflict.targetFile]?.version || 1
-        nextKbHistory[app.kbConflict.targetFile] = {
+        const key = kbHistoryKey(space.id, app.kbConflict.targetFile)
+        const oldVer = nextKbHistory[key]?.version || 1
+        nextKbHistory[key] = {
           version: oldVer + 1,
-          prevContent: kbPrevContent || app.kbConflict.oldLines.join('\n'),
+          prevContent: kbPrevContent,
+          appliedContent: app.kbConflict.updatedDocContent,
           updatedBy: item.id,
           time: nowTime(),
-          syncedTo: prev.activeKbProvider
+          syncedTo: '本地知识库'
         }
       }
 
@@ -342,6 +404,7 @@ export class WorkflowEngine {
       const isDone = nextIdx >= wf.nodes.length
       const nextRun: WorkflowRunRecord = {
         ...curRun,
+        pendingConflict: undefined,
         currentNodeIndex: isDone ? wf.nodes.length - 1 : nextIdx,
         currentNodeId: isDone ? wf.nodes[wf.nodes.length - 1].id : wf.nodes[nextIdx].id,
         status: isDone ? 'completed' : 'running',
@@ -357,13 +420,13 @@ export class WorkflowEngine {
           {
             time: nowTime(),
             action: effectiveAction === 'approve' ? `${curNode?.name || '卡点'}通过` : `${curNode?.name || '卡点'}打回重写`,
-            file: `items/${w.id}/audit.md`,
+            file: conflict?.targetFile || `items/${w.id}/audit.md`,
             note: fullNote || kbSyncNote || (effectiveAction === 'approve' ? '人工放行' : '打回上游 Agent 重做')
           },
-          ...w.kbLogs
+          ...approved.kbLogs
         ]
         return {
-          ...w,
+          ...approved,
           attachments: mergedAtts,
           retryCount: effectiveAction === 'reject' ? w.retryCount + 1 : w.retryCount,
           kbLogs: nextLogs
@@ -421,7 +484,8 @@ export class WorkflowEngine {
         }
 
         const node = wf.nodes[run.currentNodeIndex]
-        let space = state.spaces[state.spaceId] || Object.values(state.spaces)[0]
+        let space = state.spaces[item.spaceId || state.spaceId]
+        if (!space) throw new Error('工作项绑定的空间不存在，无法继续。')
         if (item.feedback) {
           const bound = state.spaces[item.feedback.spaceId]
           const repo = bound?.repos.find(r => r.localPath === item.subtasks[0]?.repoPath)
@@ -435,6 +499,15 @@ export class WorkflowEngine {
         const keepGoing = await this.executeSingleNode(state, space, item, run, wf, node)
         if (!keepGoing) break
       }
+    } catch (error) {
+      const run = this.store.load().workflowRuns[workItemId]
+      if (run?.status !== 'running') return
+      const message = error instanceof Error ? error.message : String(error)
+      const last = run.executions.at(-1)
+      this.updateLastExecution(workItemId, last?.status === 'running' ? last.execId : '',
+        { status: 'failed', finishedAt: nowIso(), error: message, summary: message },
+        { status: 'failed', lastError: message })
+      this.emitLog(run.runId, workItemId, run.currentNodeId, 'error', message)
     } finally {
       this.activeItems.delete(workItemId)
     }
@@ -562,7 +635,7 @@ export class WorkflowEngine {
     if (node.type === 'scanner') {
       const intakeRel = `items/${item.id}/00-intake.md`
       const intakeBody = `# ${item.id} ${item.title}\n\n- 类型：${item.type}\n- 来源：${item.source}\n- 入池时间：${nowIso()}\n\n## 原始描述\n${item.intakeDoc}\n`
-      writeKbFile(space.kbPath, intakeRel, intakeBody)
+      if (!existsSync(join(space.kbPath, intakeRel))) writeKbFile(space.kbPath, intakeRel, intakeBody)
       this.updateLastExecution(item.id, execId, {
         status: 'succeeded',
         finishedAt: nowIso(),
@@ -578,6 +651,20 @@ export class WorkflowEngine {
     if (node.type === 'agent') {
       const isCoding = /cod|worktree|fix_code|impl/i.test(node.id + node.adapter)
       const role = isCoding ? 'coding' : 'analysis'
+      // The current coding executor can only operate on one checkout. Never mark a
+      // multi-repository plan as implemented after running just the first task.
+      if (isCoding && item.subtasksPlan && item.subtasksPlan.length > 1) {
+        const message = '多仓方案已保存，当前编码器仅支持单仓。请按 03-branches.json 分仓处理。'
+        this.updateLastExecution(item.id, execId, { status: 'waiting_human', summary: message },
+          { status: 'paused_human', lastError: message })
+        this.emitLog(run.runId, item.id, node.id, 'warn', message)
+        return false
+      }
+      if (isCoding && item.subtasksPlan && (!item.subtasksPlan.length ||
+          item.subtasks.length !== 1 || item.subtasks[0].repo !== item.subtasksPlan[0].repo ||
+          !item.subtasks[0].repoPath || !existsSync(item.subtasks[0].repoPath))) {
+        throw new Error('未找到与方案匹配的本地仓库，请检查绑定和方案确认节点。')
+      }
       const feedbackNote = this.readLatestFeedback(run)
       const stepDir = join(run.contextDir, `step-${run.currentNodeIndex}-${sanitizeDir(node.id)}`)
 
@@ -610,7 +697,7 @@ export class WorkflowEngine {
                   : w
               )
             }))
-          } else if (item.feedback) {
+          } else if (item.feedback || item.subtasksPlan) {
             this.updateLastExecution(item.id, execId,
               { status: 'failed', finishedAt: nowIso(), summary: wtRes.message },
               { status: 'failed', lastError: wtRes.message })
@@ -625,19 +712,22 @@ export class WorkflowEngine {
       }
 
       const kbMeta = readMetaKbContext(space)
-      const kbMetaText = kbMeta.map((k) => `### ${k.file}\n${k.content}`).join('\n\n')
+      const kbMetaText = kbMeta.map(k => '### ' + k.file + (k.truncated ? '（已截断，不允许直接覆盖）' : '') + '\n' + k.content).join('\n\n')
+      const intakeRel = 'items/' + item.id + '/00-intake.md'
+      if (!isCoding && !existsSync(join(space.kbPath, intakeRel))) writeKbFile(space.kbPath, intakeRel, item.intakeDoc)
+      const intakeDoc = isCoding ? item.intakeDoc : readKbFile(space.kbPath, intakeRel)
+      const links = tencentDocLinks(item.title + '\n' + intakeDoc)
+      const repoIndex = isCoding ? [] : await indexRepositories(space.repos)
+      for (const entry of repoIndex) {
+        this.emitLog(run.runId, item.id, node.id, entry.warning ? 'warn' : 'info',
+          entry.repo + ' · ' + entry.tree.length + ' 条路径，' + entry.commits.length + ' 条提交 ' + (entry.warning || ''))
+      }
+      if (this.pausedRequests.has(item.id)) return false
       const attLines = (item.attachments || []).map((a, i) => `- 附件 ${i + 1}: ${a.name} (${a.path})`).join('\n')
 
       const systemPrompt = isCoding
         ? '你是资深全栈研发工程师 Agent。请严格依据已确认的需求与技术方案在当前代码仓中完成实现与测试，并在最后简洁汇报修改的文件与测试结果。'
-        : [
-            '你是产品研发架构分析 Agent。请阅读原始任务、附件信息与团队 .kb/ 业务基线规范，输出结构化 JSON（用 ```json 包裹）：',
-            '{',
-            '  "reqDoc": "结构化需求文档 Markdown（含目标、边界条件、验收标准）",',
-            '  "solDoc": "结构化技术方案 Markdown（含涉及仓库、改动模块、风险与回滚）",',
-            '  "kbConflict": null 或 { "targetFile": "_meta/xxx.md", "summary": "冲突摘要", "oldLines": ["旧规则"], "newLines": ["新规则"], "updatedDocContent": "更新后的完整文档 Markdown" }',
-            '}'
-          ].join('\n')
+        : analysisPrompt
 
       const userPrompt = isCoding
         ? [
@@ -651,7 +741,10 @@ export class WorkflowEngine {
             .join('\n\n')
         : [
             `工作项：${item.id} (${item.type}) ${item.title}`,
-            `## 原始描述\n${item.intakeDoc}`,
+            '## 00-intake.md\n' + intakeDoc,
+            links.length ? '## 腾讯文档引用（未联网拉取）\n' + links.join('\n') : '',
+            '## 用户初选仓库\n' + item.subtasks.map(s => s.repo).join('、'),
+            '## 本地仓库索引\n' + JSON.stringify(repoIndex),
             attLines ? `## 附件图片\n${attLines}` : '',
             `## 团队仓库列表\n${space.repos.map((r) => `- ${r.name} (${r.remoteType || 'git'}, 分支:${r.defaultBranch || 'main'})`).join('\n') || '- 尚未绑定本地仓库'}`,
             kbMetaText ? `## 团队现有 .kb/ 基线规范（请检查是否存在规则冲突）\n${kbMetaText}` : '',
@@ -669,6 +762,9 @@ export class WorkflowEngine {
           state,
           space,
           workItem: item,
+          repoIndex,
+          tencentDocLinks: links,
+          kbMeta,
           cwd: workCwd,
           extraDirs,
           extraEnv: this.resolveAutoEnv(state),
@@ -699,25 +795,12 @@ export class WorkflowEngine {
       }
 
       if (!isCoding) {
-        const parsed = aiRes.parsedJson || {}
-        const reqDoc = typeof parsed.reqDoc === 'string' && parsed.reqDoc.trim() ? parsed.reqDoc : aiRes.rawOutput
-        const solDoc = typeof parsed.solDoc === 'string' && parsed.solDoc.trim() ? parsed.solDoc : item.solDoc
-        writeKbFile(space.kbPath, `items/${item.id}/01-requirement.md`, reqDoc)
-        writeKbFile(space.kbPath, `items/${item.id}/02-solution.md`, solDoc)
-
-        // Save detected real KB conflict if present
-        const rawConflict = parsed.kbConflict as Partial<KbConflict> | null | undefined
-        if (rawConflict && rawConflict.targetFile && rawConflict.summary) {
-          const conflictObj: KbConflict = {
-            targetFile: String(rawConflict.targetFile),
-            summary: String(rawConflict.summary),
-            oldLines: Array.isArray(rawConflict.oldLines) ? rawConflict.oldLines.map(String) : [],
-            newLines: Array.isArray(rawConflict.newLines) ? rawConflict.newLines.map(String) : [],
-            updatedDocContent: String(rawConflict.updatedDocContent || ''),
-            resolution: 'update_kb'
-          }
-          writeFileSync(join(run.contextDir, 'kb-conflict.json'), JSON.stringify(conflictObj, null, 2), 'utf8')
+        const { reqDoc, solDoc, subtasksPlan, pendingConflict } = parseAnalysis(aiRes.parsedJson, space, kbMeta)
+        if (pendingConflict && wf.nodes[run.currentNodeIndex + 1]?.type !== 'gate') {
+          throw new Error('检测到知识库冲突，分析节点后需要配置人工审批节点。')
         }
+        writeKbFile(space.kbPath, 'items/' + item.id + '/01-requirement.md', reqDoc)
+        writeKbFile(space.kbPath, 'items/' + item.id + '/02-solution.md', solDoc)
 
         this.updateLastExecution(
           item.id,
@@ -729,8 +812,8 @@ export class WorkflowEngine {
             outputFiles: [`items/${item.id}/01-requirement.md`, `items/${item.id}/02-solution.md`],
             summary: `已完成需求与技术方案分析并写入 .kb/ (${aiRes.latencyMs}ms)`
           },
-          undefined,
-          { reqDoc, solDoc }
+          { pendingConflict },
+          { reqDoc, solDoc, intakeDoc, subtasksPlan }
         )
       } else {
         // Coding finished: collect real git diff & run configured repo test command if available
@@ -777,17 +860,11 @@ export class WorkflowEngine {
 
     // 3. GATE NODE (6x3 Policy Matrix + Hard Guardrails + Independent Reviewer)
     if (node.type === 'gate') {
-      let kbConflict: KbConflict | undefined
-      const conflictPath = join(run.contextDir, 'kb-conflict.json')
-      if (existsSync(conflictPath)) {
-        try {
-          kbConflict = JSON.parse(readFileSync(conflictPath, 'utf8')) as KbConflict
-        } catch {
-          // ignore
-        }
-      }
-
-      const touchedFiles = item.subtasks.flatMap((s) => (s.files || []).map((f) => f.name))
+      const kbConflict = run.pendingConflict
+      const touchedFiles = [
+        ...item.subtasks.flatMap(s => (s.files || []).map(f => f.name)),
+        ...(item.subtasksPlan || []).flatMap(p => p.targetFiles)
+      ]
       const scores: ReviewScores = { req: 92, arch: 91, test: 90, safety: 92 }
       const avgScore = Math.round((scores.req + scores.arch + scores.test + scores.safety) / 4)
 
@@ -802,6 +879,9 @@ export class WorkflowEngine {
         confidenceScore: avgScore
       })
 
+      if (kbConflict && state.guardrails.kbConflictStop && evalRes.gateKind === 'code_review') {
+        evalRes.gateKind = 'kb_conflict_fix'
+      }
       if (!evalRes.allowAutoPass) {
         const appId = `APP-${item.id}-${run.currentNodeIndex}`
         const approval: ApprovalItem = {
@@ -851,6 +931,11 @@ export class WorkflowEngine {
       }
 
       // Auto-approved under L2 / L3 policy
+      if (resolveGateKind(node) === 'solution_confirm') {
+        const approved = prepareSolution(item, space, state.aiEngine.defaultCliId)
+        writeBranchPlan(approved, space)
+        this.mutateState(prev => ({ ...prev, workItems: prev.workItems.map(w => w.id === item.id ? approved : w) }))
+      }
       this.updateLastExecution(item.id, execId, {
         status: 'succeeded',
         finishedAt: nowIso(),
