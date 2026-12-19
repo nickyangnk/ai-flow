@@ -174,6 +174,11 @@ export class LocalStateStore {
           else run.currentNodeIndex += steps.length - 1
         }
       }
+      const hotfix = merged.workflows.hotfix
+      if (hotfix?.id === 'team-hotfix' && hotfix.nodes.at(-1)?.id === 'staging_prod' &&
+          !hotfix.nodes.some(n => n.type === 'release_pool')) {
+        hotfix.nodes.push({ ...DEFAULT_WORKFLOWS.hotfix.nodes.at(-1)! })
+      }
       this.cache = merged
       this.ensureSpacesKb(merged)
       return merged

@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { executeDeployAdapter } from '../deploy-service'
 import { createInitialState, DEFAULT_AGENT_PROFILES } from '../../../shared/seed'
 import { discoverAgentBinary } from '../agent-discovery'
 import { buildCliArgs, resolveCliCommandPath } from '../agent-runner'
@@ -24,6 +25,24 @@ afterEach(() => {
     const dir = tempDirs.pop()
     if (dir) rmSync(dir, { recursive: true, force: true })
   }
+})
+
+describe('M6 production webhook', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('requires an explicit completion receipt and rejects asynchronous acceptance', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: true }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ queued: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+    vi.stubGlobal('fetch', fetch)
+    const deploy = () => executeDeployAdapter({ adapterId: 'webhook', env: 'prod',
+      endpoint: 'http://127.0.0.1:1', payload: { tag: 'v1.0.0' } })
+    expect((await deploy()).ok).toBe(false)
+    expect((await deploy()).ok).toBe(false)
+    expect((await deploy()).ok).toBe(true)
+    expect(fetch.mock.calls[2][1].redirect).toBe('error')
+  })
 })
 
 describe('git-worktree parseUnifiedDiff & remote inference', () => {

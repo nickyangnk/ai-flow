@@ -7,14 +7,12 @@ import type {
   AttachmentImage,
   AutonomyPreset,
   CliAgentProfile,
-  DeployExecutionResult,
   DesktopGuiLeaseStatus,
   EngineRunLogEvent,
   GuardrailsConfig,
   LlmApiProvider,
   PolicyMode,
   PolicyRowKey,
-  ReleasePlan,
   RepoConfig,
   StorageSummary,
   TeamSpace,
@@ -87,13 +85,10 @@ export function App(): React.JSX.Element {
     queueLength: 0
   })
   const [activeRunIds, setActiveRunIds] = useState<string[]>([])
-  const [lastDeployResult, setLastDeployResult] = useState<DeployExecutionResult | null>(null)
 
   // Modals / Drawers
   const [showNewItemModal, setShowNewItemModal] = useState(false)
   const [showL3Modal, setShowL3Modal] = useState(false)
-  const [prodLockPlanId, setProdLockPlanId] = useState<string | null>(null)
-  const [prodLockInput, setProdLockInput] = useState('')
   const [showNewTemplateModal, setShowNewTemplateModal] = useState(false)
   const [configPluginId, setConfigPluginId] = useState<string | null>(null)
 
@@ -231,7 +226,6 @@ export function App(): React.JSX.Element {
       if (e.key === 'Escape') {
         setShowNewItemModal(false)
         setShowL3Modal(false)
-        setProdLockPlanId(null)
         setShowNewTemplateModal(false)
         setConfigPluginId(null)
         setKbDrawerOpen(false)
@@ -746,136 +740,6 @@ export function App(): React.JSX.Element {
     showToast(result.ok ? '已撤回 ' + id : result.error || '撤回失败', result.ok ? 'success' : 'warn')
   }
 
-  // Release Hub handlers
-  const handleCreateRelease = (singleItemId?: string): void => {
-    const ids = singleItemId ? [singleItemId] : state.selectedPoolIds
-    if (ids.length === 0) return
-    const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const seq = String(state.releasePlans.length + 1).padStart(2, '0')
-    const id = `REL-${datePart}-${seq}`
-    const tag = `v2.15.${state.releasePlans.length + 1}`
-    const plan: ReleasePlan = {
-      id,
-      name: singleItemId ? `紧急单任务直发（${singleItemId}）` : `合并批次上线计划（${ids.length} 项）`,
-      mode: singleItemId ? 'single' : 'batch',
-      tag,
-      status: 'pending_approval',
-      itemIds: ids,
-      adapter: curSpace.defaultDeploy,
-      createdAt: nowTime(),
-      rollbackPlan: `回滚 Git Tag 至上一稳定版本并触发 ${curSpace.defaultDeploy} 回滚任务`,
-      steps: [
-        { name: '生成《上线计划表》并归档至 .kb/releases/', done: true },
-        { name: '生产安全锁双确认 + 创建 Git Tag', done: false },
-        { name: `触发发布适配器 (${curSpace.defaultDeploy})`, done: false }
-      ]
-    }
-    updateState((prev) => ({
-      ...prev,
-      releasePlans: [plan, ...prev.releasePlans],
-      selectedPoolIds: singleItemId ? prev.selectedPoolIds.filter((x) => x !== singleItemId) : []
-    }))
-    setSelectedReleaseId(id)
-    showToast(`已生成上线计划 ${id}（Tag: ${tag}）`, 'success')
-  }
-
-  const handleSyncPlanDoc = async (planId: string): Promise<void> => {
-    const plan = state.releasePlans.find((p) => p.id === planId)
-    if (!plan) return
-    const items = state.workItems.filter((w) => plan.itemIds.includes(w.id))
-    const md = [
-      `# 上线计划表：${plan.name}`,
-      `- 计划编号：${plan.id}`,
-      `- 目标 Tag：${plan.tag}`,
-      `- 发布适配器：${plan.adapter}`,
-      `- 回滚预案：${plan.rollbackPlan}`,
-      '',
-      '## 包含变更清单',
-      ...items.map((i) => `- **${i.id}** ${i.title}\n  - 涉及仓库：${i.subtasks.map((s) => s.repo).join(', ')}\n  - 变更摘要：${i.changeSummary || i.title}`)
-    ].join('\n')
-
-    if (hasApi() && curSpace) {
-      await window.orcaFlow.kb.write(curSpace.kbPath, `releases/${plan.id}.md`, md)
-      showToast(`已写入真实文件：${curSpace.kbPath}/releases/${plan.id}.md`, 'success')
-    } else {
-      showToast(`已归档 ${plan.id}.md`, 'success')
-    }
-  }
-
-  const confirmExecuteProductionRelease = async (): Promise<void> => {
-    const plan = state.releasePlans.find((p) => p.id === prodLockPlanId)
-    if (!plan) return
-    if (prodLockInput.trim() !== plan.tag) {
-      showToast(`请输入精确的 Tag 名称「${plan.tag}」以解锁生产发布`, 'warn')
-      return
-    }
-    setProdLockPlanId(null)
-    setProdLockInput('')
-
-    const items = state.workItems.filter((w) => plan.itemIds.includes(w.id))
-    const tagLogs: string[] = []
-
-    if (hasApi()) {
-      // 1. Create real Git Tags on any bound local repos involved in this release
-      const repoNames = [...new Set(items.flatMap((i) => i.subtasks.map((s) => s.repo)))]
-      for (const rn of repoNames) {
-        const repoCfg = curSpace.repos.find((r) => r.name === rn)
-        if (repoCfg?.localPath) {
-          const tagRes = await window.orcaFlow.git.createReleaseTag({
-            repoPath: repoCfg.localPath,
-            tagName: plan.tag,
-            message: `OrcaFlow Release ${plan.id}: ${plan.name}`
-          })
-          tagLogs.push(`[Git Tag:${rn}] ${tagRes.message}`)
-        }
-      }
-
-      // 2. Execute real Deploy Adapter (Webhook / Local Shell / Dry-run)
-      const plugin =
-        state.plugins.find((p) => p.name === plan.adapter || p.id === plan.adapter) ||
-        state.plugins.find((p) => p.category === '发布适配器' && p.connected)
-      const deployRes = await window.orcaFlow.deploy.execute({
-        adapterId: plugin?.id || 'webhook',
-        env: 'prod',
-        endpoint: plugin?.config.endpoint || '',
-        token: plugin?.config.token || '',
-        cwd: curSpace.repos.find((r) => r.localPath)?.localPath || curSpace.kbPath,
-        payload: {
-          planId: plan.id,
-          tag: plan.tag,
-          space: curSpace.name,
-          itemIds: plan.itemIds
-        }
-      })
-      setLastDeployResult({
-        ...deployRes,
-        logs: [...tagLogs, ...deployRes.logs]
-      })
-
-      // 3. Archive release plan markdown to .kb/
-      await handleSyncPlanDoc(plan.id)
-
-      if (!deployRes.ok) {
-        showToast(`发布执行异常：${deployRes.error || '请查看下方发布日志'}`, 'warn')
-        return
-      }
-    }
-
-    updateState((prev) => ({
-      ...prev,
-      releasePlans: prev.releasePlans.map((p) =>
-        p.id === plan.id
-          ? { ...p, status: 'released', steps: p.steps.map((s) => ({ ...s, done: true })) }
-          : p
-      ),
-      workItems: prev.workItems.map((w) =>
-        plan.itemIds.includes(w.id) ? { ...w, env: 'prod', stageIdx: 9 } : w
-      ),
-      selectedPoolIds: prev.selectedPoolIds.filter((id) => !plan.itemIds.includes(id))
-    }))
-    showToast(`生产发布完成：${plan.id}（${plan.tag}）已上线并归档至 .kb/`, 'success')
-  }
-
   // Workflow Studio handlers
   const mutateCurrentWorkflow = (fn: (nodes: WorkflowNode[]) => WorkflowNode[]): void => {
     updateState((prev) => {
@@ -1271,7 +1135,7 @@ export function App(): React.JSX.Element {
     {
       k: 'release',
       label: '预上线与发布',
-      badge: state.workItems.filter((w) => w.env === 'ready_prod').length || undefined,
+      badge: state.workItems.filter(w => w.env === 'ready_prod' && (!w.spaceId || w.spaceId === state.spaceId)).length || undefined,
       badgeCls: 'tint-warning'
     },
     { k: 'studio', label: '流程与策略' },
@@ -1279,7 +1143,6 @@ export function App(): React.JSX.Element {
     { k: 'settings', label: '系统设置' }
   ]
 
-  const prodLockPlan = state.releasePlans.find((p) => p.id === prodLockPlanId)
   const editingPlugin = state.plugins.find((p) => p.id === configPluginId)
 
   if (!loaded) {
@@ -1581,31 +1444,9 @@ export function App(): React.JSX.Element {
             <ReleaseView
               state={state}
               selectedReleaseId={selectedReleaseId}
-              lastDeployResult={lastDeployResult}
               onSelectRelease={setSelectedReleaseId}
-              onTogglePoolSelect={(id) =>
-                updateState((prev) => ({
-                  ...prev,
-                  selectedPoolIds: prev.selectedPoolIds.includes(id)
-                    ? prev.selectedPoolIds.filter((x) => x !== id)
-                    : [...prev.selectedPoolIds, id]
-                }))
-              }
-              onTogglePoolSelectAll={(checked) =>
-                updateState((prev) => ({
-                  ...prev,
-                  selectedPoolIds: checked
-                    ? prev.workItems.filter((w) => w.env === 'ready_prod').map((w) => w.id)
-                    : []
-                }))
-              }
-              onCreateRelease={handleCreateRelease}
-              onRequestExecuteRelease={(planId) => {
-                setProdLockPlanId(planId)
-                setProdLockInput('')
-              }}
               onOpenDeployPlugins={() => openPluginsWithCategory('发布适配器')}
-              onSyncPlanDoc={(planId) => void handleSyncPlanDoc(planId)}
+              onNotify={showToast}
             />
           )}
 
@@ -2043,61 +1884,6 @@ export function App(): React.JSX.Element {
                 className="px-4 py-1.5 rounded-md bg-[var(--error)] text-white font-semibold cursor-pointer"
               >
                 确认开启 L3 自治
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Production Safety-Lock Modal */}
-      {prodLockPlan && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setProdLockPlanId(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-xl bg-[var(--card)] border border-[var(--error)] p-5 space-y-4 text-xs shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="font-semibold text-sm text-[var(--error)]">🔒 生产发布安全锁二次确认</div>
-            <div className="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
-              <div>
-                计划名称：<b>{prodLockPlan.name}</b>
-              </div>
-              <div>
-                发布适配器：<b>{prodLockPlan.adapter}</b>
-              </div>
-              <div>
-                包含工作项：<span className="mono">{prodLockPlan.itemIds.join(', ')}</span>
-              </div>
-              <div>
-                目标 Git Tag：<span className="mono font-bold text-[var(--primary)]">{prodLockPlan.tag}</span>
-              </div>
-            </div>
-            <div>
-              <label className="text-[var(--muted-foreground)]">
-                请输入目标 Tag <b className="mono text-[var(--foreground)]">{prodLockPlan.tag}</b> 以解锁生产发布：
-              </label>
-              <input
-                value={prodLockInput}
-                onChange={(e) => setProdLockInput(e.target.value)}
-                placeholder={prodLockPlan.tag}
-                className="w-full mt-1.5 bg-[var(--background)] border border-[var(--border)] rounded-md px-3 py-2 mono text-[var(--foreground)] focus:outline-none focus:border-[var(--error)]"
-              />
-            </div>
-            <div className="flex justify-end gap-2 select-none">
-              <button
-                onClick={() => setProdLockPlanId(null)}
-                className="px-3.5 py-1.5 rounded-md border border-[var(--border)] cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                disabled={prodLockInput.trim() !== prodLockPlan.tag}
-                onClick={() => void confirmExecuteProductionRelease()}
-                className="px-4 py-1.5 rounded-md bg-[var(--error)] text-white font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                解锁并执行生产发布
               </button>
             </div>
           </div>

@@ -111,15 +111,6 @@ export async function createGitWorktree(params: {
   }
 }
 
-export async function removeGitWorktree(repoPath: string, worktreePath: string): Promise<{ ok: boolean; message: string }> {
-  try {
-    await runGit(repoPath, ['worktree', 'remove', '--force', worktreePath])
-    return { ok: true, message: 'Worktree 已安全清理' }
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
-  }
-}
-
 export function parseUnifiedDiff(diffText: string): DiffFile[] {
   const files: DiffFile[] = []
   const blocks = diffText.split(/^diff --git /m).filter(Boolean)
@@ -199,26 +190,5 @@ export async function getWorktreeDiff(worktreePath: string): Promise<{
     return { ok: true, files, statusSummary: statusRes.stdout.trim() }
   } catch (err) {
     return { ok: false, files: [], statusSummary: '', error: err instanceof Error ? err.message : String(err) }
-  }
-}
-
-export async function createGitReleaseTag(params: {
-  repoPath: string
-  tagName: string
-  message: string
-}): Promise<{ ok: boolean; message: string }> {
-  const { repoPath, tagName, message } = params
-  if (!existsSync(repoPath)) {
-    return { ok: false, message: `仓库路径不存在: ${repoPath}` }
-  }
-  try {
-    const existing = await runGit(repoPath, ['tag', '-l', tagName])
-    if (existing.stdout.trim() === tagName) {
-      return { ok: false, message: `Tag ${tagName} 已存在（幂等安全锁拦截）` }
-    }
-    await runGit(repoPath, ['tag', '-a', tagName, '-m', message])
-    return { ok: true, message: `已在 ${repoPath} 创建生产 Tag ${tagName}` }
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
   }
 }

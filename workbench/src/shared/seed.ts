@@ -298,7 +298,8 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDefinition> = {
       { id: 'confirm_fix', name: '热修复方案快速确认', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'human', hasLoop: false, desc: '确认影响面与回滚方案' },
       { id: 'hotfix_code', name: 'Hotfix Worktree 修复与回归单测', type: 'agent', executor: '按设置（编码引擎）', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '基于生产分支切 hotfix 修复' },
       { id: 'code_review', name: '代码 Diff 审核', type: 'gate', policyKey: 'code_review', executor: '独立审查引擎 / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '快速审核最小变更' },
-      { id: 'staging_prod', name: '直发 Staging → 单任务直发生产', type: 'action', executor: '发布适配器（云效 Flow / Jenkins）', adapter: 'jenkins-selfhosted', approvalMode: 'inherit', hasLoop: true, desc: '跳过 Dev/Test 加快热修复发布' }
+      { id: 'staging_prod', env: 'staging', name: '发布并验证 Staging', type: 'action', executor: '发布适配器', adapter: '-', approvalMode: 'inherit', hasLoop: true, desc: '跳过 Dev/Test，验证热修复' },
+      { id: 'release_prod', name: '生成摘要并进入预上线池', type: 'release_pool', executor: '分析引擎', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '单任务上线计划与生产安全锁' }
     ]
   }
 }

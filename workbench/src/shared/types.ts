@@ -138,6 +138,8 @@ export interface VerificationInput {
 }
 
 export interface DefectRecord {
+  severity?: 'P0' | 'P1' | 'P2' | 'P3'
+  blocking?: boolean
   source?: 'tests' | 'deployment' | 'report'
   diagnosis?: 'code_issue' | 'requirement_issue'
   reason?: string
@@ -298,12 +300,34 @@ export interface ReleaseStep {
   done: boolean
 }
 
+export interface ReleaseTarget {
+  repo: string
+  branch: string
+  commit: string
+  tagObject?: string
+}
+
+export interface ReleasePreview {
+  token: string
+  targets: ReleaseTarget[]
+  push: boolean
+}
+
 export interface ReleasePlan {
+  spaceId?: string
+  document?: string
+  order?: string[]
+  inputs?: string
+  targets?: ReleaseTarget[]
+  push?: boolean
+  logs?: string[]
+  cleaned?: string[]
+  error?: string
   id: string
   name: string
   mode: 'batch' | 'single'
   tag: string
-  status: 'pending_approval' | 'releasing' | 'released'
+  status: 'pending_approval' | 'releasing' | 'released' | 'failed'
   itemIds: string[]
   adapter: string
   createdAt: string
@@ -465,6 +489,7 @@ export interface NodeExecutionRecord {
 }
 
 export interface WorkflowRunRecord {
+  stagingVerified?: string
   verification?: { env: VerificationEnv; execId: string; log: string; tail: string }
   repair?: {
     defectId: string

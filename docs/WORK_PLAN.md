@@ -1,6 +1,6 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 至 M5 已通过本地验证，真实模型与外部流水线待联调。下一开发里程碑为 M6。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 至 4.5 节。
+> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 至 M6 已通过本地验证，真实模型与外部流水线待联调。下一开发里程碑为 M7。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 至 4.6 节。
 >
 > - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
@@ -69,7 +69,7 @@
 
 ## 三、阶段进度与工作计划（M3 → M7）
 
-> **M3 至 M5 待补真实模型验收，下一开发里程碑为 M6。**
+> **M3 至 M6 待补真实模型验收，下一开发里程碑为 M7。**
 
 ### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
 
@@ -137,13 +137,20 @@
 
 - **目标**：打通 Staging 之后到生产发布与环境回收的完整收口。
 - **具体任务**：
-  - [ ] **M6.1 AI 真实汇总改动摘要**：通过 Staging 后调用分析引擎读取各子任务真实 `git diff --stat`、`git log`、`01/02/04` 文档，自动生成 `.kb/items/{id}/05-change-summary.md`（改动范围、原因、影响面、是否有 DB 变更）并入预上线池。
-  - [ ] **M6.2 AI 自动生成《上线计划表》**：勾选预上线池多任务创建批次计划（或单任务直发）时，由 AI 汇总各任务 `05-change-summary.md` + `03-branches.json`，生成 `.kb/releases/{planId}/release-plan.md`（仓库发布顺序、前置依赖、验证步骤、回滚预案），支持在线编辑与导出。
-  - [ ] **M6.3 生产发布安全锁前置真实校验**：执行生产发布前强制执行 4 项真校验：① 子任务 Worktree 无未提交脏文件；② 无未关闭阻塞缺陷；③ 目标 Git Tag 幂等无冲突；④ 人工二次输入精确 Tag 解锁。
-  - [ ] **M6.4 真打 Tag + 发布 + Worktree 自动清理**：按序为涉及仓库打 `git tag -a`（可选 `git push origin --tags`）→ 触发生产发布适配器并实时回显日志 → 发布成功后提供一键/自动清理关联 `git worktree`。
+  - [x] **M6.1 AI 真实汇总改动摘要**：通过 Staging 后调用分析引擎读取各子任务真实 `git diff --stat`、`git log`、`01/02/04` 文档，自动生成 `.kb/items/{id}/05-change-summary.md`（改动范围、原因、影响面、是否有 DB 变更）并入预上线池。
+  - [x] **M6.2 AI 自动生成《上线计划表》**：勾选预上线池多任务创建批次计划（或单任务直发）时，由 AI 汇总各任务 `05-change-summary.md` + `03-branches.json`，生成 `.kb/releases/{planId}/release-plan.md`（仓库发布顺序、前置依赖、验证步骤、回滚预案），支持在线编辑与导出。
+  - [x] **M6.3 生产发布安全锁前置真实校验**：执行生产发布前强制执行 4 项真校验：① 子任务 Worktree 无未提交脏文件；② 无未关闭阻塞缺陷；③ 目标 Git Tag 幂等无冲突；④ 人工二次输入精确 Tag 解锁。
+  - [x] **M6.4 真打 Tag + 发布 + Worktree 自动清理**：按序为涉及仓库打 `git tag -a`（可选仅推送本次 Tag 到 `origin`）→ 触发生产发布适配器并实时回显日志 → 发布成功后提供一键/自动清理关联 `git worktree`。
 - **验收标准**：选 1~2 个真实任务生成上线计划，AI 自动产出准确《上线计划表》，通过 4 项安全锁校验后真实在本地仓库打 Tag、执行发布命令并清理 Worktree。
 
 ---
+
+**M6 本地验证记录（2026-12-19）**
+
+- `typecheck`、`test`、`build` 通过。共 63 项测试，含 [3 项 M6 集成测试](../workbench/src/main/engine/__tests__/pipeline.test.ts)和[生产 Webhook 回执校验](../workbench/src/main/services/__tests__/services.test.ts)。覆盖两任务批次、跨仓排序、未合入拦截、阻塞缺陷、准确输入 Tag、确认后文件变更、Tag 冲突、失败重试、仅推送本次 Tag 到本机裸仓库，以及清理时保留脏文件和忽略文件。
+- 桌面验收使用独立 Electron 用户目录、临时 Git 仓库、模拟模型响应与本地 Shell。通过反馈终审和 Dev、Test、Staging 逐次确认后生成摘要，快进合入临时仓库的 main，创建单任务计划。精确输入 `v0.1.0-m6-local` 后验证了附注 Tag、发布日志、归档文档和一键清理。清理后仅剩主工作树，任务分支与 Tag 均保留。
+- 默认不推送 Tag。启用后只推送计划指定的 Tag，避免将其他未发布的标签送到远端。各仓库的审核提交必须已合入本地默认分支。未对真实项目打 Tag、推送或发布。真实模型输出质量、团队流水线与生产回执仍待联调。
+- [上线材料](../workbench/src/main/engine/release-docs.ts) · [发布服务](../workbench/src/main/engine/release-service.ts) · [Git 安全检查](../workbench/src/main/services/release-git.ts) · [使用说明](../README.md#上线计划与生产发布)
 
 ### M7：团队真实生态插件（阿里云效 + 自建 GitLab + Jenkins + 腾讯文档）与 Windows 打包
 
@@ -168,5 +175,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 至 M5 本地验证已通过，真实模型可用后补做 M3、M4.6 与 M5 归因验收。请按计划开发 M6，保留逐环境人工验证、反馈终审、已审核的多仓分支和撤回保护。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 至 M6 本地验证已通过，真实模型可用后补做 M3、M4.6、M5 归因和 M6 上线材料验收。请按计划开发 M7，保留反馈终审、逐环境验证、撤回保护和生产安全锁。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

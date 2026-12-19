@@ -25,7 +25,6 @@ import {
   stopCliAgentRun
 } from './services/agent-runner'
 import type { LocalStateStore } from './services/db-store'
-import { executeDeployAdapter } from './services/deploy-service'
 import { testLlmConnection } from './services/llm-client'
 import {
   getPtySnapshot,
@@ -36,10 +35,8 @@ import {
   writePtySession
 } from './services/pty-service'
 import {
-  createGitReleaseTag,
   createGitWorktree,
   getWorktreeDiff,
-  removeGitWorktree,
   verifyGitRepo
 } from './services/git-worktree'
 import {
@@ -124,8 +121,8 @@ export function registerIpcHandlers(
     if (!/\.(md|markdown)$/i.test(path) || statSync(path).size > 1024 * 1024) throw new Error('请选择不超过 1 MB 的 Markdown 文件。')
     return readFileSync(path, 'utf8').replace(/^\uFEFF/, '')
   })
-  ipcMain.handle('markdown:export', async (_e, content: string) => {
-    const result = await dialog.showSaveDialog({ defaultPath: '00-intake.md', filters: markdownFilters })
+  ipcMain.handle('markdown:export', async (_e, content: string, release?: boolean) => {
+    const result = await dialog.showSaveDialog({ defaultPath: release ? 'release-plan.md' : '00-intake.md', filters: markdownFilters })
     if (result.canceled || !result.filePath) return false
     if (!/\.(md|markdown)$/i.test(result.filePath)) throw new Error('请选择 Markdown 文件扩展名。')
     writeFileSync(result.filePath, content, 'utf8')
@@ -142,10 +139,22 @@ export function registerIpcHandlers(
 
   // State persistence (Plan A split-JSON store)
   ipcMain.handle('state:load', () => store.load())
-  ipcMain.handle('state:save', (_e, next: WorkbenchState) => store.save(next))
-  ipcMain.handle('state:reset', () => store.resetClean(true))
-  ipcMain.handle('state:resetClean', () => store.resetClean(true))
-  ipcMain.handle('state:loadDemo', () => store.loadDemo(true))
+  ipcMain.handle('state:save', (_e, next: WorkbenchState) => {
+    const current = store.load()
+    const protectedIds = new Set(current.releasePlans.flatMap(p => p.itemIds))
+    const workItems = next.workItems.filter(w => !protectedIds.has(w.id))
+    for (const [i, item] of current.workItems.entries()) {
+      if (protectedIds.has(item.id)) workItems.splice(i, 0, item)
+    }
+    return store.save({ ...next, releasePlans: current.releasePlans, workItems })
+  })
+  const resetWorkspace = (demo: boolean) => {
+    if (engine.releases.busy) throw new Error('发布操作进行中，不能重置工作区')
+    return demo ? store.loadDemo(true) : store.resetClean(true)
+  }
+  ipcMain.handle('state:reset', () => resetWorkspace(false))
+  ipcMain.handle('state:resetClean', () => resetWorkspace(false))
+  ipcMain.handle('state:loadDemo', () => resetWorkspace(true))
   ipcMain.handle('state:storageInfo', () => store.getStorageSummary())
 
   // Native folder & executable file picker
@@ -402,25 +411,16 @@ export function registerIpcHandlers(
   ipcMain.handle('pty:list', () => listPtySessions())
   ipcMain.handle('pty:snapshot', (_e, sessionId: string) => getPtySnapshot(sessionId))
 
-  // Git Worktree & Diff & Release Tag
+  // Git Worktree & Diff
   ipcMain.handle('git:verifyRepo', async (_e, repoPath: string) => verifyGitRepo(repoPath))
   ipcMain.handle(
     'git:createWorktree',
     async (_e, params: { repoPath: string; branchName: string; worktreePath: string }) =>
       createGitWorktree(params)
   )
-  ipcMain.handle('git:removeWorktree', async (_e, repoPath: string, worktreePath: string) =>
-    removeGitWorktree(repoPath, worktreePath)
-  )
   ipcMain.handle('git:getWorktreeDiff', async (_e, worktreePath: string) =>
     getWorktreeDiff(worktreePath)
   )
-  ipcMain.handle(
-    'git:createReleaseTag',
-    async (_e, params: { repoPath: string; tagName: string; message: string }) =>
-      createGitReleaseTag(params)
-  )
-
   // Local .kb/ Knowledge Base & Real YAML Workflows
   ipcMain.handle('kb:list', (_e, kbRootPath: string, spaceId: string) =>
     listKbFiles(kbRootPath, spaceId)
@@ -444,19 +444,12 @@ export function registerIpcHandlers(
   )
   ipcMain.handle('workflow:parseYaml', (_e, yamlText: string) => parseWorkflowYaml(yamlText))
 
-  // Deploy Adapters (Webhook & Local Shell)
-  ipcMain.handle(
-    'deploy:execute',
-    async (
-      _e,
-      params: {
-        adapterId: string
-        env: string
-        endpoint: string
-        token?: string
-        cwd?: string
-        payload: Record<string, unknown>
-      }
-    ) => executeDeployAdapter(params)
-  )
+  // Release actions resolve repositories, credentials and commands in the main process.
+  const releases = engine.releases
+  ipcMain.handle('release:create', (_e, ids: string[], tag: string, single: boolean) => releases.create(ids, tag, single))
+  ipcMain.handle('release:edit', (_e, id: string, previous: string, document: string) => releases.edit(id, previous, document))
+  ipcMain.handle('release:discard', (_e, id: string) => releases.discard(id))
+  ipcMain.handle('release:prepare', (_e, id: string, push: boolean) => releases.prepare(id, push === true))
+  ipcMain.handle('release:execute', (_e, id: string, token: string, tag: string) => releases.execute(id, token, tag))
+  ipcMain.handle('release:cleanup', (_e, id: string) => releases.cleanup(id))
 }

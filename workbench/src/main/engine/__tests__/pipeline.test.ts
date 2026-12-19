@@ -60,12 +60,22 @@ function fixture(names = ['web', 'api']) {
   const prompts: Array<{ repo: string; feedbackNote: string; sources: Record<string,string> }> = []
   const reviews: string[] = []
   const diagnoses: unknown[] = []
+  const releaseInputs: string[] = []
   const options = { low: false, reject: false, block: false, first: true, testFail: false,
-    diagnosis: 'code_issue', conflict: undefined as unknown }
+    diagnosis: 'code_issue', conflict: undefined as unknown, invalid: '', order: names }
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     const prompt = body.messages[1].content
     const reply = (answer: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] })
+    if (body.messages[0].content.includes('生成变更摘要')) {
+      releaseInputs.push(prompt)
+      return reply(options.invalid === 'summary' ? {} :
+        { scope: '支持两种导出格式', reason: '原来只提供 CSV', impact: '导出入口', database: '无数据库变更' })
+    }
+    if (body.messages[0].content.includes('生成上线计划表')) {
+      releaseInputs.push(prompt)
+      return reply({ order: options.order, scope: '支持 XLSX', dependencies: '核对依赖', verification: '检查导出', rollback: '恢复旧版本' })
+    }
     if (body.messages[0].content.includes('失败归因专家')) {
       diagnoses.push(prompt)
       return reply({ kind: options.diagnosis, reason: '环境日志显示格式不匹配', advice: '保留 CSV 并修复格式',
@@ -98,7 +108,7 @@ function fixture(names = ['web', 'api']) {
     expect(run().status, run()?.lastError).toBe(status)
   }
   const decide = (action: 'approve' | 'reject') => engine.resumeGate({ workItemId: item().id, action, comment: '保留兼容性' })
-  return { state, store, space, wf, engine, prompts, reviews, options, item, run, wait, decide, root, diagnoses }
+  return { state, store, space, wf, engine, prompts, reviews, options, item, run, wait, decide, root, diagnoses, releaseInputs }
 }
 
 describe('M4 multi-repository workflow', () => {
@@ -241,22 +251,22 @@ describe('M4 multi-repository workflow', () => {
   })
 })
 
-function verificationFixture() {
-  const f = fixture(['web'])
+function verificationFixture(names = ['web']) {
+  const f = fixture(names)
   const nodes = DEFAULT_WORKFLOWS['default-rd'].nodes
   f.wf.nodes = structuredClone(nodes)
   f.space.defaultDeploy = 'shell'
   const plugin = f.state.plugins.find(p => p.id === 'shell')!
   plugin.config.endpoint = 'node -e "console.log(process.env.ORCA_ENV, process.env.ORCA_WORK_ITEM)"'
   const verify = (action: 'verified' | 'bug', engine = f.engine) => engine.verify({
-    action, itemId: taskId, runId: f.run().runId, execId: f.run().verification!.execId,
+    action, itemId: f.item().id, runId: f.run().runId, execId: f.run().verification!.execId,
     description: '导出文件的表头缺失'
   })
   const waitEnv = async (env: string) => {
     await f.wait('waiting_signal')
     expect(f.run().verification?.env).toBe(env)
     expect(f.item().env).toBe(env)
-    expect(text(f.run().verification!.log)).toContain(env + ' ' + taskId)
+    expect(text(f.run().verification!.log)).toContain(env + ' ' + f.item().id)
   }
   return { ...f, plugin, verify, waitEnv }
 }
@@ -284,7 +294,7 @@ describe('M5 verification and defect handling', () => {
     f.state.guardrails.maxAutoRetries = 1
     await f.engine.startRun(taskId)
     await f.wait('failed')
-    expect(f.run().lastError).toContain('集成插件')
+    expect(f.run().lastError).toContain('集成与插件')
     expect(f.item().defects).toHaveLength(0)
     const original = f.item().subtasks[0].commitId
     const plugin = f.store.load().plugins.find(p => p.id === 'shell')!
@@ -323,7 +333,7 @@ describe('M5 verification and defect handling', () => {
       expect(run().verification?.env).toBe(env)
       expect(engine.verify({ ...stale, execId: run().verification!.execId }).ok).toBe(true)
     }
-    await vi.waitFor(() => expect(run().status).toBe('completed'))
+    await vi.waitFor(() => expect(run().status, run().lastError).toBe('completed'), { timeout: 15000 })
     expect(reopened.load().workItems[0].env).toBe('ready_prod')
   }, 90000)
 
@@ -390,4 +400,154 @@ describe('M5 verification and defect handling', () => {
     expect(f.run().retryCounters.deploy_dev).toBe(0)
     expect(text(join(f.item().subtasks[0].worktree, 'notes.md'))).toBe('manual fix')
   }, 120000)
+})
+
+async function stage(f: ReturnType<typeof verificationFixture>) {
+  expect((await f.engine.startRun(f.item().id)).ok).toBe(true)
+  for (const env of ['dev', 'test', 'staging']) {
+    await f.waitEnv(env)
+    expect(f.verify('verified').ok).toBe(true)
+  }
+}
+
+function mergeTask(f: ReturnType<typeof verificationFixture>) {
+  for (const s of f.item().subtasks) {
+    const repo = f.store.load().spaces[f.space.id].repos.find(r => r.name === s.repo)!
+    repo.defaultBranch = git(repo.localPath, 'branch', '--show-current')
+    git(repo.localPath, 'merge', '--ff-only', s.branch)
+  }
+}
+
+describe('M6 release management', () => {
+  it('uses reviewed Git history, retries incomplete summaries and guards each approval before tagging', async () => {
+    const f = verificationFixture()
+    f.options.invalid = 'summary'
+    writeKbFile(f.space.kbPath, 'items/' + taskId + '/04-defects.md', '修复导出表头')
+    await stage(f)
+    await f.wait('failed')
+    expect(f.run().lastError).toContain('scope')
+    expect(f.item().env).not.toBe('ready_prod')
+    expect(f.item().stageIdx).toBe(7)
+    f.options.invalid = ''
+    expect((await f.engine.retryCurrentNode(taskId)).ok).toBe(true)
+    await f.wait('completed')
+    const summary = JSON.parse(f.releaseInputs[0])
+    expect(summary.repos[0].stat).toContain(file)
+    expect(summary.repos[0].log).toContain(taskId)
+    expect(summary).toMatchObject({ requirement: '保留 CSV', solution: f.item().solDoc, defects: '修复导出表头' })
+    expect(summary.solution).toContain('仓库拆分计划')
+    const sub = f.item().subtasks[0]
+    const repo = sub.repoPath!
+    const service = f.engine.releases
+    f.store.load().spaces[f.space.id].repos[0].defaultBranch = git(repo, 'branch', '--show-current')
+    const tag = 'v1.0.0'
+    await expect(service.create([taskId], '-f', true)).rejects.toThrow('Tag')
+    f.options.order = ['missing']
+    await expect(service.create([taskId], tag, true)).rejects.toThrow('仓库顺序')
+    f.options.order = ['web']
+    const id = await service.create([taskId], tag, true)
+    const path = 'releases/' + id + '/release-plan.md'
+    const doc = readKbFile(f.space.kbPath, path)
+    expect(doc).toContain('恢复旧版本')
+    expect(f.releaseInputs.at(-1)).toContain(sub.commitId)
+    service.edit(id, doc, doc + '\n人工补充')
+    expect(readKbFile(f.space.kbPath, path)).toContain('人工补充')
+    expect(() => service.edit(id, doc, '覆盖')).toThrow('计划已变化')
+    await expect(service.prepare(id, false)).rejects.toThrow('合入')
+    mergeTask(f)
+    f.item().defects.push({ id: 'P1', env: 'test', title: '阻塞', status: '未修复', time: '', severity: 'P1' })
+    await expect(service.prepare(id, false)).rejects.toThrow('阻塞缺陷')
+    f.item().defects[0].status = '已验证'
+    const preview = await service.prepare(id, false)
+    await expect(service.execute(id, preview.token, tag + ' ')).rejects.toThrow('精确')
+    const newer = await service.prepare(id, false)
+    const dirty = join(sub.worktree, 'notes.md')
+    writeFileSync(dirty, 'unreviewed')
+    await expect(service.execute(id, newer.token, tag)).rejects.toThrow('未提交')
+    expect(git(repo, 'tag')).toBe('')
+    writeFileSync(dirty, 'v1')
+    git(repo, 'tag', tag)
+    await expect(service.prepare(id, false)).rejects.toThrow('Tag 冲突')
+    await expect(service.cleanup(id)).rejects.toThrow('成功')
+    service.discard(id)
+    expect(f.store.load().releasePlans).toHaveLength(0)
+  }, 120000)
+
+  it('retries an interrupted multi-repo deployment with the same annotated tags, without unsafe cleanup', async () => {
+    const f = verificationFixture(['web', 'api'])
+    await stage(f)
+    await f.wait('completed')
+    mergeTask(f)
+    f.options.order = ['api', 'web']
+    const tag = 'v2.0.0'
+    const service = f.engine.releases
+    const id = await service.create([taskId], tag, true)
+    const shell = () => f.store.load().plugins.find(p => p.id === 'shell')!
+    shell().config.endpoint = 'node -e "console.log(456);process.exit(2)"'
+    const preview = await service.prepare(id, false)
+    expect(preview.targets.map(t => t.repo)).toEqual(['api', 'web'])
+    const executing = service.execute(id, preview.token, tag)
+    await expect(service.execute(id, preview.token, tag)).rejects.toThrow('执行')
+    await expect(executing).rejects.toThrow('Shell')
+    const plan = () => f.store.load().releasePlans[0]
+    expect(plan().status).toBe('failed')
+    expect(plan().logs?.join(' ')).toContain('456')
+    expect(f.item().env).toBe('ready_prod')
+    expect((await f.engine.withdraw(taskId)).ok).toBe(false)
+    const refs = f.item().subtasks.map(s => git(s.repoPath!, 'rev-parse', 'refs/tags/' + tag))
+    shell().config.endpoint = 'node -e "console.log(process.env.ORCA_ENV,process.env.ORCA_TAG,process.env.ORCA_RELEASE_ID)"'
+    await service.execute(id, (await service.prepare(id, false)).token, tag)
+    expect(plan().logs?.join(' ')).toContain('prod ' + tag + ' ' + id)
+    expect(plan().status).toBe('released')
+    expect(f.item().env).toBe('prod')
+    for (const [i, s] of f.item().subtasks.entries()) {
+      expect(git(s.repoPath!, 'cat-file', '-t', tag)).toBe('tag')
+      expect(git(s.repoPath!, 'rev-parse', tag)).toBe(refs[i])
+      expect(git(s.repoPath!, 'rev-parse', tag + '^{}')).toBe(s.commitId)
+    }
+    const [web, api] = f.item().subtasks
+    writeFileSync(join(web.worktree, 'notes.md'), 'private')
+    await expect(service.cleanup(id)).rejects.toThrow('未提交')
+    expect(existsSync(api.worktree)).toBe(false)
+    expect(text(join(web.worktree, 'notes.md'))).toBe('private')
+    writeFileSync(join(web.worktree, 'notes.md'), 'v1')
+    const ignored = join(web.worktree, 'scratch.local')
+    writeFileSync(join(web.repoPath!, '.git/info/exclude'), 'scratch.local\n')
+    writeFileSync(ignored, 'local settings')
+    await expect(service.cleanup(id)).rejects.toThrow('被忽略')
+    expect(text(ignored)).toBe('local settings')
+    rmSync(ignored)
+    await service.cleanup(id)
+    expect(existsSync(web.worktree)).toBe(false)
+    expect(plan().cleaned).toHaveLength(2)
+    expect(git(web.repoPath!, 'branch', '--list', web.branch)).toContain(web.branch)
+  }, 180000)
+
+  it('aggregates two staged tasks into one plan and pushes only the confirmed tag to a local bare origin', async () => {
+    const f = verificationFixture()
+    const second = { ...f.item(), id: 'TASK-42', title: '第二次导出优化' }
+    await stage(f)
+    await f.wait('completed')
+    mergeTask(f)
+    f.store.load().workItems.unshift(second)
+    await stage(f)
+    await f.wait('completed')
+    mergeTask(f)
+    const repo = f.item().subtasks[0].repoPath!
+    const origin = join(f.root, 'origin.git')
+    git(f.root, 'init', '-q', '--bare', origin)
+    git(repo, 'remote', 'add', 'origin', origin)
+    git(repo, 'tag', 'unrelated')
+    const service = f.engine.releases
+    const id = await service.create([taskId, second.id], 'v3.0.0', false)
+    expect(f.store.load().releasePlans[0].document).toContain(second.id)
+    expect(f.store.load().releasePlans[0].document).toContain(taskId)
+    const preview = await service.prepare(id, true)
+    expect(preview.targets).toHaveLength(1)
+    await service.execute(id, preview.token, 'v3.0.0')
+    expect(git(origin, 'tag')).toBe('v3.0.0')
+    expect(f.store.load().workItems.map(item => item.env)).toEqual(['prod', 'prod'])
+    await service.cleanup(id)
+    expect(f.store.load().releasePlans[0].cleaned).toHaveLength(2)
+  }, 180000)
 })

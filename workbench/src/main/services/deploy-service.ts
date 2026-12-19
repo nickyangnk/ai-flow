@@ -1,6 +1,17 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import type { DeployExecutionResult } from '../../shared/types'
+import type { DeployExecutionResult, WorkbenchState } from '../../shared/types'
+
+export function requireAdapter(state: WorkbenchState, id: string) {
+  const plugin = state.plugins.find(p => p.category === '发布适配器' && (p.id === id || p.name === id))
+  const endpoint = plugin?.config.endpoint?.trim()
+  if (!plugin?.connected || !endpoint || endpoint === 'https://httpbin.org/post' ||
+      endpoint.startsWith('echo "[OrcaFlow Deploy]') || endpoint === 'https://openapi-rdc.aliyuncs.com' ||
+      endpoint.includes('your-company.internal') || (plugin.id !== 'shell' && !/^https?:\/\//.test(endpoint))) {
+    throw new Error('请在集成与插件中启用并配置 ' + id + ' 的实际发布命令或 Webhook 地址')
+  }
+  return { plugin, endpoint }
+}
 
 export async function executeDeployAdapter(params: {
   adapterId: string
@@ -57,11 +68,11 @@ export async function executeDeployAdapter(params: {
         params.signal?.removeEventListener('abort', cancel)
         log('[shell] exit=' + String(code))
         resolve({
-          ok: code === 0,
+          ok: code === 0 && !params.signal?.aborted,
           adapter: adapterId,
           env,
           logs,
-          error: code === 0 ? undefined : `Shell exit code ${code}`
+          error: params.signal?.aborted ? '发布已超时或取消，请核对执行结果' : code === 0 ? undefined : `Shell exit code ${code}`
         })
       })
     })
@@ -74,6 +85,7 @@ export async function executeDeployAdapter(params: {
       if (token) headers['Authorization'] = token.startsWith('Bearer ') ? token : `Bearer ${token}`
       const res = await fetch(endpoint, {
         method: 'POST',
+        redirect: env === 'prod' ? 'error' : 'follow',
         headers,
         body: JSON.stringify({ env, adapter: adapterId, ...payload }),
         signal: params.signal ? AbortSignal.any([params.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000)
@@ -81,6 +93,11 @@ export async function executeDeployAdapter(params: {
       log(`[webhook] HTTP ${res.status} ${res.statusText}`)
       const text = (await res.text()).slice(0, 8000)
       if (text) log(`[webhook] body: ${text}`)
+      if (res.ok && env === 'prod') {
+        let confirmed = false
+        try { confirmed = res.status !== 202 && JSON.parse(text)?.ok === true } catch { /* No completion receipt */ }
+        if (!confirmed) return { ok: false, adapter: adapterId, env, logs, error: '未收到生产完成回执，请核对远端结果后再操作' }
+      }
       return {
         ok: res.ok,
         adapter: adapterId,

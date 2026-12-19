@@ -184,7 +184,7 @@ describe('M2 ai-executor JSON extractor & WorkflowEngine state-machine lifecycle
     expect(parsed?.kbConflict).toBeNull()
   })
 
-  it('runs a custom scanner -> gate -> release_pool workflow end-to-end with disk persistence and boot recovery', async () => {
+  it('persists custom scanner and gate progress, blocks an unverified release_pool and recovers on boot', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orcaflow-engine-test-'))
     tempDirs.push(dir)
 
@@ -226,7 +226,7 @@ describe('M2 ai-executor JSON extractor & WorkflowEngine state-machine lifecycle
     const kbPath = afterStart.spaces[afterStart.spaceId].kbPath
     expect(existsSync(join(kbPath, 'items', sampleItem.id, '00-intake.md'))).toBe(true)
 
-    // Approve gate -> engine resumes and completes release_pool!
+    // Approval cannot substitute for a verified staging deployment.
     const resumeRes = await engine.resumeGate({
       workItemId: sampleItem.id,
       action: 'approve',
@@ -236,9 +236,10 @@ describe('M2 ai-executor JSON extractor & WorkflowEngine state-machine lifecycle
     await new Promise((r) => setTimeout(r, 50))
 
     const afterDone = store.load()
-    expect(afterDone.workflowRuns[sampleItem.id].status).toBe('completed')
-    expect(afterDone.workItems[0].env).toBe('ready_prod')
-    expect(existsSync(join(kbPath, 'items', sampleItem.id, '05-change-summary.md'))).toBe(true)
+    expect(afterDone.workflowRuns[sampleItem.id].status).toBe('failed')
+    expect(afterDone.workflowRuns[sampleItem.id].lastError).toContain('Staging')
+    expect(afterDone.workItems[0].env).not.toBe('ready_prod')
+    expect(existsSync(join(kbPath, 'items', sampleItem.id, '05-change-summary.md'))).toBe(false)
     expect(logs.length).toBeGreaterThan(0)
 
     // Verify boot recovery resets stale 'running' runs safely to 'paused_human'

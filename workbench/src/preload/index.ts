@@ -6,7 +6,7 @@ import type {
   AttachmentImage,
   VerificationInput,
   CliAgentProfile,
-  DeployExecutionResult,
+  ReleasePreview,
   DesktopGuiLeaseStatus,
   DiffFile,
   EngineRunLogEvent,
@@ -33,7 +33,7 @@ const orcaFlowApi = {
   markdown: {
     paste: (): Promise<string> => ipcRenderer.invoke('markdown:paste'),
     importFile: (): Promise<string | null> => ipcRenderer.invoke('markdown:import'),
-    exportFile: (content: string): Promise<boolean> => ipcRenderer.invoke('markdown:export', content)
+    exportFile: (content: string, release = false): Promise<boolean> => ipcRenderer.invoke('markdown:export', content, release)
   },
   feedback: {
     submit: (input: FeedbackInput): Promise<{ id: string; warning?: string }> => ipcRenderer.invoke('feedback:submit', input),
@@ -229,17 +229,10 @@ const orcaFlowApi = {
       worktreePath: string
     }): Promise<{ ok: boolean; worktreePath: string; branchName: string; message: string }> =>
       ipcRenderer.invoke('git:createWorktree', params),
-    removeWorktree: (repoPath: string, worktreePath: string): Promise<{ ok: boolean; message: string }> =>
-      ipcRenderer.invoke('git:removeWorktree', repoPath, worktreePath),
     getWorktreeDiff: (
       worktreePath: string
     ): Promise<{ ok: boolean; files: DiffFile[]; statusSummary: string; error?: string }> =>
       ipcRenderer.invoke('git:getWorktreeDiff', worktreePath),
-    createReleaseTag: (params: {
-      repoPath: string
-      tagName: string
-      message: string
-    }): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('git:createReleaseTag', params)
   },
   kb: {
     rollback: (spaceId: string, file: string): Promise<string> => ipcRenderer.invoke('kb:rollback', spaceId, file),
@@ -269,15 +262,13 @@ const orcaFlowApi = {
       error?: string
     }> => ipcRenderer.invoke('workflow:parseYaml', yamlText)
   },
-  deploy: {
-    execute: (params: {
-      adapterId: string
-      env: string
-      endpoint: string
-      token?: string
-      cwd?: string
-      payload: Record<string, unknown>
-    }): Promise<DeployExecutionResult> => ipcRenderer.invoke('deploy:execute', params)
+  release: {
+    create: (ids: string[], tag: string, single: boolean): Promise<string> => ipcRenderer.invoke('release:create', ids, tag, single),
+    edit: (id: string, prev: string, doc: string): Promise<void> => ipcRenderer.invoke('release:edit', id, prev, doc),
+    discard: (id: string): Promise<void> => ipcRenderer.invoke('release:discard', id),
+    prepare: (id: string, push: boolean): Promise<ReleasePreview> => ipcRenderer.invoke('release:prepare', id, push),
+    execute: (id: string, token: string, tag: string): Promise<void> => ipcRenderer.invoke('release:execute', id, token, tag),
+    cleanup: (id: string): Promise<void> => ipcRenderer.invoke('release:cleanup', id)
   }
 }
 

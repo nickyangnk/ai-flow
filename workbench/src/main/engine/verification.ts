@@ -6,7 +6,7 @@ import type {
 } from '../../shared/types'
 import { parseConflict } from '../services/analysis'
 import { readKbFile, writeKbFile } from '../services/kb-service'
-import { executeDeployAdapter } from '../services/deploy-service'
+import { executeDeployAdapter, requireAdapter } from '../services/deploy-service'
 import { verifiedSnapshot } from '../services/task-git'
 import { executeAiNode, readMetaKbContext, type AiExecutionRequest } from './ai-executor'
 
@@ -31,13 +31,7 @@ export async function deploy(req: Request, execId: string) {
   const { node, space, state, workItem: item, signal } = req
   const env = environment(node)
   const id = (node.adapter && node.adapter !== '-' ? node.adapter : space.defaultDeploy).replace(/_/g, '-')
-  const plugin = state.plugins.find(p => p.category === '发布适配器' && (p.id === id || p.name === id))
-  const endpoint = plugin?.config.endpoint?.trim()
-  if (!plugin?.connected || !endpoint || endpoint === 'https://httpbin.org/post' ||
-      endpoint.startsWith('echo "[OrcaFlow Deploy]') ||
-      (plugin.id !== 'shell' && !/^https?:\/\//.test(endpoint))) {
-    throw new Error('请在集成插件中启用并配置 ' + id + ' 的实际发布命令或 Webhook 地址')
-  }
+  const { plugin, endpoint } = requireAdapter(state, id)
   const branches = item.subtasks.map(s => ({ repo: s.repo, branch: s.branch, commit: s.commitId }))
   for (const sub of item.subtasks) {
     if (sub.commitId) await verifiedSnapshot(space, item, sub)

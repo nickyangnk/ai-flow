@@ -20,6 +20,8 @@ import { getActiveRunIds, stopCliAgentRun } from '../services/agent-runner'
 import type { LocalStateStore } from '../services/db-store'
 import { deploy, diagnose, environment, isCoding, recordDefect, storeScreenshots } from './verification'
 import { checkout, fileSlug, submitChanges, withdrawLocal } from '../services/task-git'
+import { ReleaseService } from './release-service'
+import { stagedRevision, summarize } from './release-docs'
 import { implement, reviewCode } from './code-pipeline'
 import { applyKbConflictUpdate, readKbFile, writeKbFile } from '../services/kb-service'
 import { analysisPrompt, parseAnalysis, prepareSolution, writeBranchPlan } from '../services/analysis'
@@ -55,11 +57,14 @@ export class WorkflowEngine {
   private readonly activeItems = new Set<string>()
   private readonly pausedRequests = new Set<string>()
   private readonly controllers = new Map<string, AbortController>()
+  readonly releases: ReleaseService
   private readonly committing = new Set<string>()
 
   constructor(store: LocalStateStore, hooks: WorkflowEngineHooks) {
     this.store = store
     this.hooks = hooks
+    this.releases = new ReleaseService(store, s => hooks.onStateChanged(s), this.workerPool,
+      this.committing, s => this.resolveAutoEnv(s))
     this.guiLease.onChange((st) => this.hooks.onGuiLeaseChanged(st))
   }
 
@@ -95,8 +100,13 @@ export class WorkflowEngine {
         changed = true
       }
     }
+    const releasePlans = state.releasePlans.map(p => {
+      if (p.status !== 'releasing') return p
+      changed = true
+      return { ...p, status: 'failed' as const, error: '发布被中断，请先核对本地 Tag 和远端发布结果，再决定是否重新执行' }
+    })
     if (changed) {
-      const saved = this.store.save({ ...state, workflowRuns: nextRuns })
+      const saved = this.store.save({ ...state, workflowRuns: nextRuns, releasePlans })
       this.hooks.onStateChanged(saved)
     }
   }
@@ -144,6 +154,9 @@ export class WorkflowEngine {
     const item = state.workItems.find((w) => w.id === workItemId)
     if (!item) return { ok: false, error: `未找到工作项 ${workItemId}` }
 
+    if (item.env === 'prod' || state.releasePlans.some(p => p.itemIds.includes(item.id))) {
+      return { ok: false, error: '工作项已发布或已加入上线计划，无法重新启动' }
+    }
     if (['waiting_signal', 'paused_escalated'].includes(state.workflowRuns[workItemId]?.status)) {
       return { ok: false, error: '请先处理当前环境验证或熔断任务' }
     }
@@ -336,6 +349,8 @@ export class WorkflowEngine {
         selectedPoolIds: prev.selectedPoolIds.filter(key => key !== id),
         releasePlans: prev.releasePlans.flatMap(p => {
           if (!p.itemIds.includes(id)) return [p]
+          // A generated plan no longer describes the batch after a withdrawal.
+          if (p.document) return []
           const itemIds = p.itemIds.filter(key => key !== id)
           return itemIds.length ? [{ ...p, itemIds }] : []
         }),
@@ -585,7 +600,8 @@ export class WorkflowEngine {
       const updated = this.resolveDefects(item, space, run.currentNodeId)
       const summary = check.env + ' 环境验证通过'
       this.updateLastExecution(item.id, check.execId, { status: 'succeeded', finishedAt: nowIso(), summary },
-        { status: 'running', verification: undefined, retryCounters: { ...run.retryCounters, [run.currentNodeId]: 0 } },
+        { status: 'running', verification: undefined, stagingVerified: check.env === 'staging' ? stagedRevision(item) : undefined,
+          retryCounters: { ...run.retryCounters, [run.currentNodeId]: 0 } },
         { defects: updated.defects, kbLogs: updated.kbLogs, retryCount: 0 })
       this.emitLog(run.runId, item.id, run.currentNodeId, 'info', summary)
       this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
@@ -842,7 +858,7 @@ export class WorkflowEngine {
     const execId = `EX-${Date.now()}-${run.currentNodeIndex}`
     const attempt = (run.retryCounters[node.id] || 0) + 1
     const mappedStageIdx = node.type === 'action' ? { dev: 5, test: 6, staging: 7 }[environment(node)] :
-      node.type === 'release_pool' ? 8 : isCoding(node) ? 3 : node.type === 'gate' ?
+      node.type === 'release_pool' ? item.stageIdx : isCoding(node) ? 3 : node.type === 'gate' ?
         { requirement_confirm: 1, solution_confirm: 2, code_review: 4, escalated: 4, kb_conflict_fix: 2 }[resolveGateKind(node)] :
         Math.min(2, run.currentNodeIndex)
 
@@ -927,7 +943,7 @@ export class WorkflowEngine {
         status: 'succeeded', finishedAt: nowIso(), engineUsed: tasks[0].agent,
         outputFiles: tasks.map(s => s.testResult!.log),
         summary: tasks.map(s => s.repo + ' · ' + s.files?.length + ' 个文件 · 测试' + s.tests).join(' / ')
-      }, { review: undefined, retryCounters: { ...run.retryCounters, [unitCounter]: 0 },
+      }, { review: undefined, stagingVerified: undefined, retryCounters: { ...run.retryCounters, [unitCounter]: 0 },
         repair: manual ? { ...run.repair!, phase: 'repair' } : run.repair
       }, { defects: resolved.defects, kbLogs: resolved.kbLogs })
       return this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
@@ -1166,29 +1182,18 @@ export class WorkflowEngine {
       return false
     }
 
-    // 5. RELEASE POOL NODE
-    const summaryRel = `items/${item.id}/05-change-summary.md`
-    const summaryMd = [
-      `# 变更摘要：${item.id} ${item.title}`,
-      `- 涉及仓库：${item.subtasks.map((s) => `${s.repo} (${s.branch})`).join(', ')}`,
-      `- 改动概述：${item.changeSummary || item.title}`,
-      `- 入池时间：${nowIso()}`
-    ].join('\n')
-    writeKbFile(space.kbPath, summaryRel, summaryMd)
-    this.updateLastExecution(
-      item.id,
-      execId,
-      {
-        status: 'succeeded',
-        finishedAt: nowIso(),
-        engineUsed: 'local-kb',
-        outputFiles: [summaryRel],
-        summary: `已生成变更摘要 .kb/${summaryRel} 并推入预上线池`
-      },
-      { status: 'completed' },
-      { env: 'ready_prod', stageIdx: 8 }
-    )
-    this.emitLog(run.runId, item.id, node.id, 'info', `工作流已完成，${item.id} 已进入预上线池`)
+    if (!item.subtasks.length || run.stagingVerified !== stagedRevision(item)) {
+      throw new Error('当前审核提交尚未通过 Staging 验证，不能进入预上线池')
+    }
+    const summaryRel = 'items/' + item.id + '/05-change-summary.md'
+    const result = await this.workerPool.run(limit, () => summarize(request))
+    signal.throwIfAborted()
+    writeKbFile(space.kbPath, summaryRel, result.markdown)
+    this.updateLastExecution(item.id, execId, {
+      status: 'succeeded', finishedAt: nowIso(), engineUsed: result.engine, outputFiles: [summaryRel],
+      summary: '已生成变更摘要并进入预上线池'
+    }, { status: 'completed' }, { env: 'ready_prod', stageIdx: 8, changeSummary: result.summary })
+    this.emitLog(run.runId, item.id, node.id, 'info', '工作流已完成，' + item.id + ' 已进入预上线池')
     return false
   }
 }
