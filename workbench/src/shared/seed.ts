@@ -282,7 +282,10 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDefinition> = {
       { id: 'confirm_sol', name: '方案确认（智能决策门）', type: 'gate', policyKey: 'solution', executor: '按权责矩阵路由', adapter: '-', approvalMode: 'inherit', hasLoop: false, desc: '命中高危红线（payment/DDL）强制刹车转人工' },
       { id: 'coding', name: '多仓库 Worktree 并行编码', type: 'agent', executor: '按设置（编码引擎）', adapter: 'git_worktree', approvalMode: 'inherit', hasLoop: false, desc: '按方案拆分多仓库创建真实 Git Worktree 并行编码与跑单测' },
       { id: 'code_review', name: '代码 Diff 审核（编审分离）', type: 'gate', policyKey: 'code_review', executor: '独立审查引擎 / 人工', adapter: 'orca_diff', approvalMode: 'inherit', hasLoop: false, desc: '编码与审查强制异构隔离，支持行级批注打回' },
-      { id: 'deploy_dev_test', name: '发布 Dev / Test / Staging 验证', type: 'action', executor: '发布适配器（云效 Flow / Jenkins）', adapter: 'yunxiao-flow', approvalMode: 'inherit', hasLoop: true, desc: '验证失败或提 Bug 触发归因分析与自动修复回环' },
+      ...(['dev', 'test', 'staging'] as const).map(env => ({
+        id: 'deploy_' + env, env, name: '发布并验证 ' + env, type: 'action' as const, executor: '发布适配器',
+        adapter: '-', approvalMode: 'inherit' as const, hasLoop: true, desc: '等待验证信号，失败时归因并回环修复'
+      })),
       { id: 'release_prod', name: '预上线池 → 填上线计划表 → 发生产', type: 'release_pool', executor: 'AI 填表 + 发布适配器', adapter: 'jenkins-selfhosted', approvalMode: 'inherit', hasLoop: false, desc: '支持批次聚合或单任务直发，安全锁确认后打 Tag 发生产' }
     ]
   },

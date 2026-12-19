@@ -160,6 +160,20 @@ export class LocalStateStore {
         spaces: sp.spaces,
         spaceId: sp.spaceId && sp.spaces[sp.spaceId] ? sp.spaceId : Object.keys(sp.spaces)[0]
       }
+      const standard = merged.workflows['default-rd']
+      const legacy = standard?.nodes.findIndex(n => n.type === 'action' && n.id === 'deploy_dev_test')
+      if (standard && legacy >= 0 && !standard.nodes.some(n => /^deploy_(dev|test|staging)$/.test(n.id))) {
+        const old = standard.nodes[legacy]
+        const steps = DEFAULT_WORKFLOWS['default-rd'].nodes.filter(n => n.env).map(n => ({
+          ...n, adapter: old.adapter === 'yunxiao-flow' ? '-' : old.adapter, hasLoop: old.hasLoop
+        }))
+        standard.nodes.splice(legacy, 1, ...steps)
+        for (const run of Object.values(merged.workflowRuns)) {
+          if (run.workflowKey !== 'default-rd' || run.currentNodeIndex < legacy) continue
+          if (run.currentNodeIndex === legacy) run.currentNodeId = steps[0].id
+          else run.currentNodeIndex += steps.length - 1
+        }
+      }
       this.cache = merged
       this.ensureSpacesKb(merged)
       return merged

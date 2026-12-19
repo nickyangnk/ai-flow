@@ -17,7 +17,7 @@ interface Props {
 
 const labels: Record<WorkflowRunStatus, string> = {
   idle: '未启动', running: '执行中', paused_human: '等待处理', paused_escalated: '熔断',
-  waiting_signal: '等待信号', completed: '已完成', failed: '执行失败', cancelled: '已撤回'
+  waiting_signal: '待环境验证', completed: '已完成', failed: '执行失败', cancelled: '已撤回'
 }
 const group = (s: WorkflowRunStatus) => s === 'running' ? 'running'
   : s === 'completed' || s === 'cancelled' ? 'ended' : 'waiting'
@@ -27,7 +27,8 @@ const muted = 'text-xs text-[var(--muted-foreground)]'
 export function AutopilotView(props: Props): React.JSX.Element {
   const { state } = props
   const [tab, setTab] = useState('all')
-  const runs = Object.values(state.workflowRuns).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const runs = Object.values(state.workflowRuns).sort((a, b) =>
+    Number(b.status === 'paused_escalated') - Number(a.status === 'paused_escalated') || b.updatedAt.localeCompare(a.updatedAt))
   const visible = runs.filter(r => tab === 'all' || group(r.status) === tab)
   const tabs = [['all', '全部'], ['running', '执行中'], ['waiting', '需处理'], ['ended', '已结束']]
   return <div className="flex-1 min-h-0 overflow-auto bg-[var(--background)]">
@@ -75,7 +76,8 @@ export function AutopilotView(props: Props): React.JSX.Element {
               <h2 className="font-semibold text-sm mt-2 break-all">{item?.title || id}</h2>
             </div>
             <div className="flex gap-2">
-              <button className={button} onClick={() => props.onOpenTrace(id)}>流水线 <ArrowUpRight size={13} /></button>
+              <button className={button + (run.verification ? ' tint-primary' : '')} onClick={() => props.onOpenTrace(id)}>
+                {run.verification ? '验证 ' + run.verification.env : '流水线'} <ArrowUpRight size={13} /></button>
               {app && <button className={button + ' tint-primary'} onClick={() => props.onJumpToApproval(id)}>去审批</button>}
               {running && <button className={button + ' tint-warning'} onClick={() => props.onEmergencyBrake(id)}><Pause size={13}/>紧急刹车</button>}
               {done && <button className={button} onClick={() => props.onRevertRun(id)}><Undo2 size={13}/>撤回</button>}
@@ -84,7 +86,7 @@ export function AutopilotView(props: Props): React.JSX.Element {
           <div className="flex gap-1">{nodes.map((n,i) => <div key={n.id} title={n.name}
             className={'flex-1 h-1.5 rounded-full ' + (i < run.currentNodeIndex || done ? 'bg-[var(--success)]' :
               i === run.currentNodeIndex ? 'bg-[var(--primary)]' : 'bg-[var(--border)]')} />)}</div>
-          <div className="text-xs leading-5 break-all"><b>{nodes[run.currentNodeIndex]?.name || run.currentNodeId}</b>
+          <div className="text-xs leading-5 break-all"><b>{run.repair?.phase === 'classify' ? '分析验证失败原因' : nodes[run.currentNodeIndex]?.name || run.currentNodeId}</b>
             <span className={muted}>　{run.lastError || app?.stopReason || last?.summary}</span></div>
           {item?.subtasks.map(s => <div className={muted + ' flex flex-wrap gap-3 items-center'} key={s.repo}>
             <span className="mono flex items-center gap-1"><GitBranch size={13}/>{s.repo}</span>{s.status}

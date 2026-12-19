@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type {
   ApprovalItem,
   AttachmentImage,
+  DefectRecord,
+  VerificationInput,
   DesktopGuiLeaseStatus,
   EngineRunLogEvent,
   NodeExecutionRecord,
@@ -15,7 +18,7 @@ import type {
 } from '../../shared/types'
 import { getActiveRunIds, stopCliAgentRun } from '../services/agent-runner'
 import type { LocalStateStore } from '../services/db-store'
-import { executeDeployAdapter } from '../services/deploy-service'
+import { deploy, diagnose, environment, isCoding, recordDefect, storeScreenshots } from './verification'
 import { checkout, fileSlug, submitChanges, withdrawLocal } from '../services/task-git'
 import { implement, reviewCode } from './code-pipeline'
 import { applyKbConflictUpdate, readKbFile, writeKbFile } from '../services/kb-service'
@@ -141,6 +144,9 @@ export class WorkflowEngine {
     const item = state.workItems.find((w) => w.id === workItemId)
     if (!item) return { ok: false, error: `未找到工作项 ${workItemId}` }
 
+    if (['waiting_signal', 'paused_escalated'].includes(state.workflowRuns[workItemId]?.status)) {
+      return { ok: false, error: '请先处理当前环境验证或熔断任务' }
+    }
     const spaceId = item.feedback?.spaceId || item.spaceId || state.spaceId
     if (!state.spaces[spaceId]) return { ok: false, error: '工作项所属团队空间不存在' }
     if (!workflowKey) workflowKey = state.spaces[spaceId].defaultWorkflowId || 'default-rd'
@@ -197,10 +203,14 @@ export class WorkflowEngine {
       return this.startRun(workItemId)
     }
     if (run.status === 'cancelled' || run.status === 'completed') return { ok: false, error: '任务已结束' }
+    if (run.status === 'waiting_signal') return { ok: false, error: '请确认当前环境或提报 Bug，避免重复部署' }
+    if (run.status === 'paused_escalated' && run.repair?.phase === 'escalated') {
+      return this.resumeGate({ workItemId, action: 'approve', comment: '人工接管后继续验证' })
+    }
     if (state.approvals.some(a => a.itemId === workItemId && a.gateKind !== 'code_review')) {
       return { ok: false, error: '请在待我处理中确认或打回当前审批' }
     }
-    if (state.workItems.find(w => w.id === workItemId)?.subtasks.some(s => s.commitId) &&
+    if (state.workItems.find(w => w.id === workItemId)?.subtasks.some(s => s.commitId && !s.unchanged) &&
         state.approvals.some(a => a.itemId === workItemId)) return { ok: false, error: '已有部分提交，请在原审批中继续提交' }
     this.pausedRequests.delete(workItemId)
     this.mutateState((prev) => {
@@ -358,19 +368,25 @@ export class WorkflowEngine {
     const space = state.spaces[item.feedback?.spaceId || item.spaceId || state.spaceId]
     if (!space) return { ok: false, error: '工作项所属空间不存在。' }
 
-    if (!app || !curNode || curNode.type !== 'gate' || !['paused_human', 'paused_escalated'].includes(run.status)) {
+    const repairGate = run.repair?.phase === 'decision' || run.repair?.phase === 'escalated'
+    if (!app || !curNode || (!repairGate && curNode.type !== 'gate') || !['paused_human', 'paused_escalated'].includes(run.status)) {
       return { ok: false, error: '审批状态已变化，请刷新重试。' }
     }
 
     if (this.committing.has(item.id)) return { ok: false, error: '正在提交，请勿重复操作' }
+    const repairDefect = item.defects.find(d => d.id === run.repair?.defectId)
+    if (repairGate && (!repairDefect?.counter || !run.repair || !wf.nodes[run.repair.codingIndex] ||
+        !isCoding(wf.nodes[run.repair.codingIndex]))) {
+      return { ok: false, error: '未找到原始缺陷或编码节点，请核对工作流。' }
+    }
     const conflict = app.kbConflict
-    const codeGate = resolveGateKind(curNode) === 'code_review' && !conflict
-    if (codeGate && action === 'reject' && item.subtasks.some(s => s.commitId)) return { ok: false, error: '已有部分提交，请先核对分支' }
+    const codeGate = !repairGate && resolveGateKind(curNode) === 'code_review' && !conflict
+    if (codeGate && action === 'reject' && item.subtasks.some(s => s.commitId && !s.unchanged)) return { ok: false, error: '已有部分提交，请先核对分支' }
     const inlineComments = state.inlineComments.filter(c => c.itemId === item.id)
     let effectiveAction = action
     let kbPrevContent = ''
     let kbSyncNote = ''
-    const confirmingSolution = action === 'approve' && conflict?.resolution !== 'keep_kb' &&
+    const confirmingSolution = !repairGate && action === 'approve' && conflict?.resolution !== 'keep_kb' &&
       resolveGateKind(curNode) === 'solution_confirm'
     let approved = confirmingSolution ? prepareSolution(item, space, state.aiEngine.defaultCliId) : item
     if (action === 'approve' && conflict?.resolution !== 'keep_kb' && item.subtasksPlan &&
@@ -387,7 +403,7 @@ export class WorkflowEngine {
         kbPrevContent = res.prevContent
         kbSyncNote = '已更新本地知识库 ' + conflict.targetFile
       } else if (conflict.resolution === 'keep_kb') {
-        effectiveAction = 'reject'
+        if (!repairGate) effectiveAction = 'reject'
         kbSyncNote = '保留知识库 ' + conflict.targetFile + '，按原基线修订需求和方案：' + conflict.summary
       } else {
         kbSyncNote = '仅本次特例，保留 ' + conflict.targetFile + '：' + (comment.trim() || conflict.summary)
@@ -440,6 +456,18 @@ export class WorkflowEngine {
       nextIdx = Math.max(0, backIdx)
     }
 
+    let repair = run.repair
+    let counters = run.retryCounters
+    if (repairGate && repair && repairDefect?.counter) {
+      const takeover = repair.phase === 'escalated'
+      const reclassify = effectiveAction === 'reject'
+      nextIdx = reclassify ? run.currentNodeIndex : repair.codingIndex
+      if (takeover) counters = { ...counters, [repairDefect.counter]: 0 }
+      const instruction = [fullNote, conflict?.resolution === 'keep_kb' ? '遵循原始知识库，不执行冲突的新口径' : ''].filter(Boolean).join('\n')
+      repair = { ...repair, phase: reclassify ? 'classify' : takeover ? 'manual' : 'repair', instruction }
+      approved = recordDefect(space, approved, { ...repairDefect, status: reclassify ? '重新归因' : takeover ? '人工修复复测' : '按裁决修复' })
+      if (takeover) approved = { ...approved, retryCount: 0 }
+    }
     this.pausedRequests.delete(workItemId)
     this.mutateState((prev) => {
       const curRun = prev.workflowRuns[workItemId]
@@ -477,6 +505,8 @@ export class WorkflowEngine {
       const isDone = nextIdx >= wf.nodes.length
       const nextRun: WorkflowRunRecord = {
         ...curRun,
+        repair,
+        retryCounters: counters,
         pendingConflict: undefined,
         currentNodeIndex: isDone ? wf.nodes.length - 1 : nextIdx,
         currentNodeId: isDone ? wf.nodes[wf.nodes.length - 1].id : wf.nodes[nextIdx].id,
@@ -501,7 +531,7 @@ export class WorkflowEngine {
         return {
           ...approved,
           attachments: mergedAtts,
-          retryCount: effectiveAction === 'reject' ? w.retryCount + 1 : w.retryCount,
+          retryCount: repairGate ? approved.retryCount : effectiveAction === 'reject' ? w.retryCount + 1 : w.retryCount,
           kbLogs: nextLogs
         }
       })
@@ -530,6 +560,125 @@ export class WorkflowEngine {
       void this.advanceLoop(workItemId)
     }
     return { ok: true }
+  }
+
+  verify(input: VerificationInput): { ok: boolean; error?: string } {
+    const state = this.store.load()
+    const item = state.workItems.find(w => w.id === input.itemId)
+    const run = state.workflowRuns[input.itemId]
+    const check = run?.verification
+    const wf = state.workflows[run?.workflowKey]
+    const space = state.spaces[item?.feedback?.spaceId || item?.spaceId || state.spaceId]
+    if (!item || !run || !space || !check || run.runId !== input.runId || run.status !== 'waiting_signal' ||
+        check.execId !== input.execId || run.executions.at(-1)?.execId !== input.execId ||
+        wf?.nodes[run.currentNodeIndex]?.id !== run.currentNodeId) {
+      return { ok: false, error: '验证已处理或流程已变更，请刷新后核对当前环境' }
+    }
+    if (input.action === 'bug') {
+      const title = input.description?.trim()
+      if (!title) return { ok: false, error: '请描述复现步骤和实际表现' }
+      const screenshots = storeScreenshots(run, input.attachments || [])
+      this.beginFailure(space, wf, run, item, check.execId, {
+        env: check.env, source: 'report', title, evidence: check.tail, attachments: screenshots
+      })
+    } else if (input.action === 'verified') {
+      const updated = this.resolveDefects(item, space, run.currentNodeId)
+      const summary = check.env + ' 环境验证通过'
+      this.updateLastExecution(item.id, check.execId, { status: 'succeeded', finishedAt: nowIso(), summary },
+        { status: 'running', verification: undefined, retryCounters: { ...run.retryCounters, [run.currentNodeId]: 0 } },
+        { defects: updated.defects, kbLogs: updated.kbLogs, retryCount: 0 })
+      this.emitLog(run.runId, item.id, run.currentNodeId, 'info', summary)
+      this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
+    } else return { ok: false, error: '无效的环境信号' }
+    if (this.store.load().workflowRuns[item.id].status === 'running') void this.advanceLoop(item.id)
+    return { ok: true }
+  }
+
+  private resolveDefects(item: WorkItem, space: TeamSpace, counter: string) {
+    let updated = item
+    for (const d of [...item.defects].reverse()) {
+      if (d.counter === counter && d.status !== '已验证') updated = recordDefect(space, updated, { ...d, status: '已验证' })
+    }
+    return updated
+  }
+
+  private beginFailure(space: TeamSpace, wf: WorkflowDefinition, run: WorkflowRunRecord, item: WorkItem,
+    execId: string, details: Pick<DefectRecord, 'title' | 'source' | 'attachments' | 'evidence' | 'env'>): boolean {
+    const state = this.store.load()
+    const node = wf.nodes[run.currentNodeIndex]
+    const counter = details.source === 'tests' ? 'unit:' + node.id : node.id
+    const attempt = (run.retryCounters[counter] || 0) + 1
+    const limit = state.guardrails.maxAutoRetries
+    const codingIndex = wf.nodes.slice(0, run.currentNodeIndex + 1).map(isCoding).lastIndexOf(true)
+    const capped = codingIndex >= 0 && (node.hasLoop || details.source === 'tests') && attempt >= limit
+    const defect: DefectRecord = { ...details, counter, attempt, time: nowTime(), id: 'BUG-' + randomUUID().slice(0, 8),
+      status: capped ? '已熔断' : '待归因' }
+    const updated = recordDefect(space, item, defect)
+    const message = capped ? '连续失败 ' + attempt + ' 次，已熔断。请在原 Worktree 中修复，再继续流水线。' : details.title
+    const repair: WorkflowRunRecord['repair'] = { phase: capped ? 'escalated' : 'classify', codingIndex, defectId: defect.id }
+    this.updateLastExecution(item.id, execId, {
+      status: 'failed', finishedAt: nowIso(), summary: message, error: details.title, decision: capped ? 'circuit_broken' : undefined
+    }, {
+      verification: undefined, pendingConflict: undefined, repair, retryCounters: { ...run.retryCounters, [counter]: attempt },
+      status: capped ? 'paused_escalated' : 'running', lastError: capped ? message : undefined,
+      currentNodeId: capped ? node.id : 'classify_failure'
+    }, { env: defect.env, retryCount: attempt, kbLogs: updated.kbLogs, defects: updated.defects })
+    this.emitLog(run.runId, item.id, node.id, 'error', message)
+    if (capped) {
+      const approval: ApprovalItem = {
+        id: 'APP-' + defect.id, itemId: item.id, gateKind: 'escalated', gateLabel: '人工接管',
+        stopType: 'circuit_breaker', stopTag: '修复熔断 ' + attempt + '/' + limit, stopReason: message, time: nowTime()
+      }
+      this.queueRepair(approval)
+    }
+    return !capped
+  }
+
+  private queueRepair(approval: ApprovalItem) {
+    this.mutateState(prev => ({
+      ...prev, approvals: [approval, ...prev.approvals.filter(a => a.itemId !== approval.itemId)]
+        .sort((a, b) => Number(b.gateKind === 'escalated') - Number(a.gateKind === 'escalated'))
+    }))
+  }
+
+  private async classify(state: WorkbenchState, space: TeamSpace, item: WorkItem, run: WorkflowRunRecord,
+    wf: WorkflowDefinition, origin: WorkflowNode): Promise<boolean> {
+    const repair = run.repair!
+    const defect = item.defects.find(d => d.id === repair.defectId)
+    if (!defect) throw new Error('找不到待归因的缺陷记录')
+    const execId = 'EX-' + randomUUID()
+    const node: WorkflowNode = { ...origin, type: 'agent', id: 'classify_failure', name: '分析验证失败原因' }
+    this.appendExecution(item.id, { execId, nodeId: node.id, nodeName: node.name, nodeType: 'agent',
+      attempt: defect.attempt || 1, status: 'running', startedAt: nowIso(), summary: '正在分析 ' + defect.id })
+    const signal = this.controllers.get(item.id)!.signal
+    const result = await this.workerPool.run(state.aiEngine.maxConcurrentWorkers || 4, () =>
+      diagnose({ state, space, node, signal, runId: run.runId, stepIndex: run.currentNodeIndex, workItem: item,
+        contextDir: run.contextDir, extraDirs: [], extraEnv: this.resolveAutoEnv(state),
+        onLog: (lvl, txt) => this.emitLog(run.runId, item.id, node.id, lvl, txt)
+      }, defect, repair.instruction))
+    signal.throwIfAborted()
+    const { updated, conflict } = result
+    const allowed = repair.codingIndex >= 0 && (origin.hasLoop || defect.source === 'tests')
+    if (!allowed) updated.status = '待人工修复'
+    const saved = recordDefect(space, item, updated)
+    const summary = updated.diagnosis + ' · ' + updated.reason
+    this.emitLog(run.runId, item.id, node.id, 'info', summary)
+    this.updateLastExecution(item.id, execId, {
+      status: allowed && conflict ? 'waiting_human' : 'succeeded', engineUsed: result.engine,
+      finishedAt: allowed && conflict ? undefined : nowIso(), outputFiles: [result.resultPath, 'items/' + item.id + '/04-defects.md'], summary
+    }, {
+      status: !allowed ? 'failed' : conflict ? 'paused_human' : 'running',
+      currentNodeId: !allowed ? origin.id : conflict ? node.id : wf.nodes[repair.codingIndex].id,
+      currentNodeIndex: !allowed || conflict ? run.currentNodeIndex : repair.codingIndex,
+      lastError: !allowed ? '当前节点未启用回环或缺少编码节点，请人工处理后重试。' : undefined,
+      repair: allowed ? { ...repair, phase: conflict ? 'decision' : 'repair' } : undefined,
+      pendingConflict: allowed ? conflict : undefined
+    }, { defects: saved.defects, kbLogs: saved.kbLogs })
+    if (allowed && conflict) this.queueRepair({
+      id: 'APP-' + execId, itemId: item.id, gateKind: 'kb_conflict_fix', gateLabel: '缺陷归因 · 需求口径冲突',
+      stopType: 'kb_conflict', stopTag: '需求描述问题', stopReason: summary, time: nowTime(), kbConflict: conflict
+    })
+    return allowed && !conflict
   }
 
   private async advanceLoop(workItemId: string): Promise<void> {
@@ -571,7 +720,9 @@ export class WorkflowEngine {
           }
           space = { ...bound, repos: [repo] }
         }
-        const keepGoing = await this.executeSingleNode(state, space, item, run, wf, node)
+        const keepGoing = run.repair?.phase === 'classify'
+          ? await this.classify(state, space, item, run, wf, node)
+          : await this.executeSingleNode(state, space, item, run, wf, node)
         if (!keepGoing) break
       }
     } catch (error) {
@@ -690,7 +841,10 @@ export class WorkflowEngine {
   ): Promise<boolean> {
     const execId = `EX-${Date.now()}-${run.currentNodeIndex}`
     const attempt = (run.retryCounters[node.id] || 0) + 1
-    const mappedStageIdx = Math.min(8, run.currentNodeIndex)
+    const mappedStageIdx = node.type === 'action' ? { dev: 5, test: 6, staging: 7 }[environment(node)] :
+      node.type === 'release_pool' ? 8 : isCoding(node) ? 3 : node.type === 'gate' ?
+        { requirement_confirm: 1, solution_confirm: 2, code_review: 4, escalated: 4, kb_conflict_fix: 2 }[resolveGateKind(node)] :
+        Math.min(2, run.currentNodeIndex)
 
     this.appendExecution(
       item.id,
@@ -730,7 +884,8 @@ export class WorkflowEngine {
       onLog: (lvl: 'info' | 'warn' | 'error', txt: string) => this.emitLog(run.runId, item.id, node.id, lvl, txt)
     }
     const limit = state.aiEngine.maxConcurrentWorkers || 4
-    if (node.type === 'agent' && /cod|worktree|fix_code|impl/i.test(node.id + node.adapter)) {
+    if (isCoding(node)) {
+      const manual = run.repair?.phase === 'manual'
       const tasks = [...item.subtasks]
       if (!tasks.length || new Set(tasks.map(s => fileSlug(s.repo).toLowerCase())).size !== tasks.length ||
           (item.subtasksPlan && (item.subtasksPlan.length !== tasks.length ||
@@ -746,9 +901,9 @@ export class WorkflowEngine {
       const results = await Promise.allSettled(tasks.map((sub, idx) => this.workerPool.run(limit, async () => {
         signal.throwIfAborted()
         try {
-          const prepared = await checkout(space, item, sub)
+          const prepared = await checkout(space, item, sub, manual)
           update(idx, prepared)
-          const result = await implement(request, prepared, s => update(idx, s))
+          const result = await implement(request, prepared, s => update(idx, s), manual)
           update(idx, result)
         } catch (error) {
           if (!signal.aborted) update(idx, { ...tasks[idx], status: '执行失败' })
@@ -758,11 +913,23 @@ export class WorkflowEngine {
       signal.throwIfAborted()
       const errors = results.flatMap(r => r.status === 'rejected' ? [String(r.reason)] : [])
       if (errors.length) throw new Error(errors.join('\n'))
+      const failed = tasks.filter(s => s.testResult?.status === 'failed')
+      const unitCounter = 'unit:' + node.id
+      if (failed.length && (node.hasLoop || wf.nodes.slice(run.currentNodeIndex + 1).some(n => n.type === 'action' && n.hasLoop))) {
+        return this.beginFailure(space, wf, run, this.store.load().workItems.find(w => w.id === item.id)!, execId, {
+          source: 'tests', env: 'dev', title: '单测失败：' + failed.map(s => s.repo).join('、'),
+          evidence: failed.map(s => s.repo + '\n' + s.testResult?.tail).join('\n')
+        })
+      }
+      const resolved = tasks.every(s => s.testResult?.status === 'passed')
+        ? this.resolveDefects(item, space, unitCounter) : item
       this.updateLastExecution(item.id, execId, {
         status: 'succeeded', finishedAt: nowIso(), engineUsed: tasks[0].agent,
         outputFiles: tasks.map(s => s.testResult!.log),
         summary: tasks.map(s => s.repo + ' · ' + s.files?.length + ' 个文件 · 测试' + s.tests).join(' / ')
-      }, { review: undefined })
+      }, { review: undefined, retryCounters: { ...run.retryCounters, [unitCounter]: 0 },
+        repair: manual ? { ...run.repair!, phase: 'repair' } : run.repair
+      }, { defects: resolved.defects, kbLogs: resolved.kbLogs })
       return this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
     }
 
@@ -786,18 +953,18 @@ export class WorkflowEngine {
 
       const systemPrompt = analysisPrompt
       const userPrompt = [
-            `工作项：${item.id} (${item.type}) ${item.title}`,
-            '## 00-intake.md\n' + intakeDoc,
-            links.length ? '## 腾讯文档引用（未联网拉取）\n' + links.join('\n') : '',
-            '## 用户初选仓库\n' + item.subtasks.map(s => s.repo).join('、'),
-            '## 本地仓库索引\n' + JSON.stringify(repoIndex),
-            attLines ? `## 附件图片\n${attLines}` : '',
-            `## 团队仓库列表\n${space.repos.map((r) => `- ${r.name} (${r.remoteType || 'git'}, 分支:${r.defaultBranch || 'main'})`).join('\n') || '- 尚未绑定本地仓库'}`,
-            kbMetaText ? `## 团队现有 .kb/ 基线规范（请检查是否存在规则冲突）\n${kbMetaText}` : '',
-            feedbackNote ? `## 人工打回补充意见\n${feedbackNote}` : ''
-          ]
-            .filter(Boolean)
-            .join('\n\n')
+        `工作项：${item.id} (${item.type}) ${item.title}`,
+        '## 00-intake.md\n' + intakeDoc,
+        links.length ? '## 腾讯文档引用（未联网拉取）\n' + links.join('\n') : '',
+        '## 用户初选仓库\n' + item.subtasks.map(s => s.repo).join('、'),
+        '## 本地仓库索引\n' + JSON.stringify(repoIndex),
+        attLines ? `## 附件图片\n${attLines}` : '',
+        `## 团队仓库列表\n${space.repos.map((r) => `- ${r.name} (${r.remoteType || 'git'}, 分支:${r.defaultBranch || 'main'})`).join('\n') || '- 尚未绑定本地仓库'}`,
+        kbMetaText ? `## 团队现有 .kb/ 基线规范（请检查是否存在规则冲突）\n${kbMetaText}` : '',
+        feedbackNote ? `## 人工打回补充意见\n${feedbackNote}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n')
 
       const aiRes = await this.workerPool.run(state.aiEngine.maxConcurrentWorkers || 4, () =>
         executeAiNode({
@@ -927,7 +1094,8 @@ export class WorkflowEngine {
         const nextStatus = evalRes.stopType === 'circuit_breaker' ? 'paused_escalated' : 'paused_human'
         this.mutateState((prev) => ({
           ...prev,
-          approvals: [approval, ...prev.approvals.filter((a) => a.itemId !== item.id)],
+          approvals: [approval, ...prev.approvals.filter((a) => a.itemId !== item.id)]
+            .sort((a, b) => Number(b.gateKind === 'escalated') - Number(a.gateKind === 'escalated')),
           workflowRuns: {
             ...prev.workflowRuns,
             [item.id]: {
@@ -981,74 +1149,21 @@ export class WorkflowEngine {
       return this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
     }
 
-    // 4. ACTION NODE (Deploy Dev/Test/Staging + Failure Loop & Circuit Breaker)
     signal.throwIfAborted()
     if (item.subtasks.some(s => s.baseCommit && !s.commitId)) throw new Error('存在未审核提交的代码，无法继续发布')
     if (node.type === 'action') {
-      const adapterId = node.adapter && node.adapter !== '-' ? node.adapter : space.defaultDeploy
-      const plugin =
-        state.plugins.find((p) => p.id === adapterId || p.name === adapterId) ||
-        state.plugins.find((p) => p.category === '发布适配器' && p.connected)
-      const targetEnv = /staging/i.test(node.id + node.name)
-        ? 'staging'
-        : /test/i.test(node.id + node.name)
-          ? 'test'
-          : 'dev'
-
-      const deployRes = await executeDeployAdapter({
-        adapterId: plugin?.id || 'shell',
-        env: targetEnv,
-        endpoint: plugin?.config.endpoint || 'echo "[OrcaFlow] Stage action completed"',
-        token: plugin?.config.token || '',
-        cwd: space.repos.find((r) => r.localPath)?.localPath || space.kbPath,
-        payload: { workItemId: item.id, nodeId: node.id, env: targetEnv }
-      })
-
+      const { verification, adapter, error } = await deploy(request, execId)
       signal.throwIfAborted()
-      if (!deployRes.ok) {
-        const nextCount = (run.retryCounters[node.id] || 0) + 1
-        const hitBreaker = nextCount >= state.guardrails.maxAutoRetries
-        this.updateLastExecution(
-          item.id,
-          execId,
-          {
-            status: 'failed',
-            finishedAt: nowIso(),
-            error: deployRes.error,
-            summary: `发布验证失败（第 ${nextCount} 次）：${deployRes.error}`
-          },
-          {
-            retryCounters: { ...run.retryCounters, [node.id]: nextCount },
-            status: hitBreaker ? 'paused_escalated' : node.hasLoop ? 'running' : 'failed',
-            lastError: deployRes.error
-          },
-          { retryCount: item.retryCount + 1 }
-        )
-
-        if (hitBreaker || !node.hasLoop) {
-          this.emitLog(run.runId, item.id, node.id, 'error', `已触发熔断上限（${nextCount}/${state.guardrails.maxAutoRetries}），暂停转人工`)
-          return false
-        }
-        // Loop back to preceding agent node
-        let backIdx = run.currentNodeIndex - 1
-        while (backIdx > 0 && wf.nodes[backIdx].type !== 'agent') backIdx--
-        this.emitLog(run.runId, item.id, node.id, 'warn', `触发自愈回环（${nextCount}/${state.guardrails.maxAutoRetries}），回退至节点 #${backIdx + 1}`)
-        return this.advanceIndex(item.id, wf, Math.max(0, backIdx))
-      }
-
-      this.updateLastExecution(
-        item.id,
-        execId,
-        {
-          status: 'succeeded',
-          finishedAt: nowIso(),
-          engineUsed: plugin?.id || 'shell',
-          summary: `环境 ${targetEnv} 执行成功：${deployRes.logs.slice(-1)[0] || 'OK'}`
-        },
-        undefined,
-        { env: targetEnv }
-      )
-      return this.advanceIndex(item.id, wf, run.currentNodeIndex + 1)
+      this.updateLastExecution(item.id, execId, {
+        engineUsed: adapter, outputFiles: [verification.log],
+        status: error ? 'failed' : 'waiting_signal',
+        summary: error || verification.env + ' 部署命令完成，等待验证'
+      }, { status: error ? 'running' : 'waiting_signal', verification, repair: undefined },
+      { env: verification.env })
+      if (error) return this.beginFailure(space, wf, run, item, execId, {
+        source: 'deployment', env: verification.env, title: error, evidence: verification.tail
+      })
+      return false
     }
 
     // 5. RELEASE POOL NODE

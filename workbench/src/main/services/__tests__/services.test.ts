@@ -71,6 +71,7 @@ describe('kb-service workflow YAML roundtrip & conflict backup', () => {
     expect(parsed.ok).toBe(true)
     expect(parsed.name).toBe(wf.name)
     expect(parsed.nodes?.length).toBe(wf.nodes.length)
+    expect(parsed.nodes?.filter(n => n.type === 'action').map(n => n.env)).toEqual(['dev', 'test', 'staging'])
     expect(parsed.guardrails?.minConfidence).toBe(initial.guardrails.minConfidence)
   })
 

@@ -528,7 +528,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
             <>
               <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
                 <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-2.5">
-                  <div className="font-semibold">连续 {it.defects.length} 次自动修复失败轨迹</div>
+                  <div className="font-semibold">验证与修复记录 · 当前连续失败 {it.retryCount} 次</div>
                   {it.defects.map((d, idx) => (
                     <div
                       key={`${d.id}-${idx}`}
@@ -546,6 +546,10 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                 </div>
                 <div className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
                   <div className="font-semibold">Worktree 现场状态</div>
+                  {state.workflowRuns[it.id]?.repair?.phase === 'escalated' &&
+                    <button className="border rounded-md px-3 py-2 tint-primary cursor-pointer" onClick={() => props.onOpenTrace(it.id, 'terminal')}>
+                      打开 Orca 终端接管
+                    </button>}
                   <div className="mono text-[var(--muted-foreground)]">
                     仓库：{it.subtasks[0]?.repo} · 分支：{it.subtasks[0]?.branch} · 路径：{it.subtasks[0]?.worktree}
                   </div>
@@ -553,7 +557,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
               </div>
               {renderDecisionBar({
                 placeholder: '输入人工排查结论或修改指引（如：改为按运单号分区顺序消费）...',
-                approveLabel: '注入指引并重置自愈'
+                approveLabel: state.workflowRuns[it.id]?.repair?.phase === 'escalated' ? '已手动修复，继续流水线' : '注入指引并重置自愈'
               })}
             </>
           ) : (
@@ -568,7 +572,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                     ? '确认并更新本地知识库'
                     : '更新本地知识库并继续'
                   : kbc.resolution === 'keep_kb'
-                    ? '确认维持原知识库并打回需求'
+                    ? isKbFix ? '按原知识库修复' : '确认维持原知识库并打回需求'
                     : '✓ 确认特例并继续流转'
                 : isReq
                   ? '✓ 确认需求 → 审核方案'

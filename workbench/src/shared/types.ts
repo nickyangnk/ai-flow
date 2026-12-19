@@ -106,6 +106,11 @@ export interface SubtaskPlan {
 }
 
 export interface SubTask extends Partial<SubtaskPlan> {
+  priorCommit?: string
+  unchanged?: boolean
+  taskCommits?: string[]
+  initialBase?: string
+  everPushed?: boolean
   baseCommit?: string
   reviewedTree?: string
   commitId?: string
@@ -122,7 +127,25 @@ export interface SubTask extends Partial<SubtaskPlan> {
   files?: DiffFile[]
 }
 
+export type VerificationEnv = 'dev' | 'test' | 'staging'
+export interface VerificationInput {
+  itemId: string
+  runId: string
+  execId: string
+  action: 'verified' | 'bug'
+  description?: string
+  attachments?: AttachmentImage[]
+}
+
 export interface DefectRecord {
+  source?: 'tests' | 'deployment' | 'report'
+  diagnosis?: 'code_issue' | 'requirement_issue'
+  reason?: string
+  advice?: string
+  evidence?: string
+  attachments?: AttachmentImage[]
+  attempt?: number
+  counter?: string
   id: string
   env: 'dev' | 'test' | 'staging'
   title: string
@@ -289,6 +312,7 @@ export interface ReleasePlan {
 }
 
 export interface WorkflowNode {
+  env?: VerificationEnv
   id: string
   name: string
   type: 'scanner' | 'agent' | 'gate' | 'action' | 'release_pool'
@@ -412,6 +436,7 @@ export type NodeExecutionStatus =
   | 'pending'
   | 'running'
   | 'waiting_human'
+  | 'waiting_signal'
   | 'succeeded'
   | 'rejected'
   | 'failed'
@@ -440,6 +465,13 @@ export interface NodeExecutionRecord {
 }
 
 export interface WorkflowRunRecord {
+  verification?: { env: VerificationEnv; execId: string; log: string; tail: string }
+  repair?: {
+    defectId: string
+    codingIndex: number
+    phase: 'classify' | 'decision' | 'escalated' | 'manual' | 'repair'
+    instruction?: string
+  }
   review?: CodeReview
   pendingSubmission?: { nodeIndex: number; push: boolean }
   pendingConflict?: KbConflict

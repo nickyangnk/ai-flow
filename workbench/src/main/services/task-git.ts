@@ -18,7 +18,7 @@ function branchFor(id: string, repo: string) {
   return 'feat/' + id.toLowerCase() + '-' + fileSlug(repo)
 }
 
-export async function checkout(space: TeamSpace, item: WorkItem, sub: SubTask): Promise<SubTask> {
+export async function checkout(space: TeamSpace, item: WorkItem, sub: SubTask, manual = false): Promise<SubTask> {
   const repoPath = binding(space, sub).localPath
   const branch = branchFor(item.id, sub.repo)
   const worktree = isAbsolute(sub.worktree) && sub.branch === branch
@@ -27,10 +27,12 @@ export async function checkout(space: TeamSpace, item: WorkItem, sub: SubTask): 
   if (!res.ok) throw new Error(res.message)
   await assertCheckout(repoPath, worktree, branch)
   const baseCommit = await git(worktree, 'rev-parse', 'HEAD')
-  if (sub.baseCommit ? sub.baseCommit !== baseCommit : Boolean(await git(worktree, 'status', '--porcelain'))) {
+  const expected = sub.commitId || sub.baseCommit
+  if ((expected && expected !== baseCommit) || ((!expected || (sub.commitId && !manual)) && await git(worktree, 'status', '--porcelain'))) {
     throw new Error(sub.repo + ' 的分支或未提交内容已变更，请先核对 Worktree')
   }
   return { ...sub, repoPath, worktree, branch, baseCommit, status: '编码中', tests: '待运行',
+    initialBase: sub.initialBase || baseCommit, priorCommit: sub.commitId || sub.priorCommit, unchanged: false,
     testResult: undefined, files: [], reviewedTree: undefined, commitId: undefined, pushed: undefined }
 }
 
@@ -53,7 +55,7 @@ export async function submitChanges(space: TeamSpace, item: WorkItem, push: bool
   for (const sub of tasks) {
     const snap = await verifiedSnapshot(space, item, sub)
     if (!sub.commitId && !snap.diff) throw new Error(sub.repo + ' 没有可提交的变更')
-    if (sub.commitId && await git(sub.worktree, 'rev-parse', 'HEAD^') !== sub.baseCommit) {
+    if (sub.commitId && !sub.unchanged && await git(sub.worktree, 'rev-parse', 'HEAD^') !== sub.baseCommit) {
       throw new Error(sub.repo + ' 的提交基线已改变')
     }
     if (sub.testResult?.status === 'failed') throw new Error(sub.repo + ' 测试失败，请打回修改')
@@ -70,7 +72,7 @@ export async function submitChanges(space: TeamSpace, item: WorkItem, push: bool
       check()
       await git(cwd, 'commit', '-m', item.id + ' ' + item.title)
       const commitId = await git(cwd, 'rev-parse', 'HEAD')
-      tasks[i] = { ...sub, commitId, status: '已提交' }
+      tasks[i] = { ...sub, commitId, taskCommits: [...(sub.taskCommits || []), commitId], status: '已提交' }
       save([...tasks])
     }
     if (await git(cwd, 'rev-parse', 'HEAD^{tree}') !== sub.reviewedTree || await git(cwd, 'status', '--porcelain')) {
@@ -83,7 +85,7 @@ export async function submitChanges(space: TeamSpace, item: WorkItem, push: bool
       await verifiedSnapshot(space, item, sub)
       check()
       await git(sub.worktree, 'push', 'origin', sub.commitId + ':refs/heads/' + sub.branch)
-      tasks[i] = { ...sub, pushed: true, status: '已推送' }
+      tasks[i] = { ...sub, pushed: true, everPushed: true, status: '已推送' }
       save([...tasks])
     }
   }
@@ -93,11 +95,13 @@ export async function submitChanges(space: TeamSpace, item: WorkItem, push: bool
 export async function withdrawLocal(space: TeamSpace, item: WorkItem, save: (subtasks: SubTask[]) => void) {
   const tasks = [...item.subtasks]
   const verify = async (sub: SubTask) => {
-    if (sub.pushed || !sub.commitId || !sub.baseCommit) throw new Error('只能撤回本次工作流生成且未推送的提交')
+    if (sub.everPushed || sub.pushed || !sub.commitId || !sub.baseCommit) throw new Error('只能撤回本次工作流生成且未推送的提交')
     await verifiedSnapshot(space, item, sub)
+    const base = sub.initialBase || sub.baseCommit
+    const commits = await git(sub.worktree, 'rev-list', '--reverse', base + '..HEAD')
     if (await git(sub.worktree, 'status', '--porcelain') ||
-        await git(sub.worktree, 'rev-parse', 'HEAD^') !== sub.baseCommit ||
-        await git(sub.worktree, 'branch', '-r', '--contains', sub.commitId)) {
+        commits !== (sub.taskCommits || [sub.commitId]).join('\n') ||
+        await git(sub.worktree, 'branch', '-r', '--contains', sub.taskCommits?.[0] || sub.commitId)) {
       throw new Error(sub.repo + ' 已有后续变更或关联远端，无法撤回')
     }
   }
@@ -105,7 +109,7 @@ export async function withdrawLocal(space: TeamSpace, item: WorkItem, save: (sub
   for (const [i, sub] of tasks.entries()) {
     if (!sub.commitId) continue
     await verify(sub)
-    await git(sub.worktree, 'reset', '--keep', sub.baseCommit!)
+    await git(sub.worktree, 'reset', '--keep', sub.initialBase || sub.baseCommit!)
     tasks[i] = { ...sub, status: '已撤回', commitId: undefined, reviewedTree: undefined, files: [] }
     save([...tasks])
   }

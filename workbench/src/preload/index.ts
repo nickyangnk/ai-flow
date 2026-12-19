@@ -4,6 +4,7 @@ import type {
   AgentExitEvent,
   AgentOutputEvent,
   AttachmentImage,
+  VerificationInput,
   CliAgentProfile,
   DeployExecutionResult,
   DesktopGuiLeaseStatus,
@@ -68,6 +69,7 @@ const orcaFlowApi = {
     retry: (workItemId: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('engine:retry', workItemId),
     pause: (workItemId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('engine:pause', workItemId),
+    verify: (input: VerificationInput): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('engine:verify', input),
     withdraw: (workItemId: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('engine:withdraw', workItemId),
     guiLeaseStatus: (): Promise<DesktopGuiLeaseStatus> => ipcRenderer.invoke('engine:guiLeaseStatus'),
     releaseGuiLease: (runId?: string): Promise<DesktopGuiLeaseStatus> =>

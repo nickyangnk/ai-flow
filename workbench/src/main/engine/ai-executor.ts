@@ -17,6 +17,7 @@ import type { RepoIndex } from '../services/repo-indexer'
 export type AiTaskRole = 'analysis' | 'coding' | 'reviewer'
 
 export interface AiExecutionRequest {
+  images?: string[]
   signal?: AbortSignal
   repoIndex?: RepoIndex[]
   tencentDocLinks?: string[]
@@ -212,7 +213,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
       provider,
       [
         { role: 'system', content: req.systemPrompt },
-        { role: 'user', content: req.userPrompt }
+        { role: 'user', content: req.userPrompt, images: req.images }
       ],
       { maxTokens: req.role === 'coding' ? 8192 : 4096, timeoutMs: Math.min(timeoutMs, 120_000), signal: req.signal }
     )

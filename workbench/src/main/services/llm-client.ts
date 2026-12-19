@@ -1,6 +1,7 @@
 import type { LlmApiProvider } from '../../shared/types'
 
 export interface LlmChatMessage {
+  images?: string[]
   role: 'system' | 'user' | 'assistant'
   content: string
 }
@@ -47,7 +48,13 @@ export async function callLlmCompletion(
         .join('\n\n')
       const chatMsgs = messages
         .filter((m) => m.role !== 'system')
-        .map((m) => ({ role: m.role, content: m.content }))
+        .map(m => ({ role: m.role, content: m.images?.length ? [
+          { type: 'text', text: m.content },
+          ...m.images.map(uri => {
+            const [header, data] = uri.split(',')
+            return { type: 'image', source: { type: 'base64', media_type: header.slice(5).split(';')[0], data } }
+          })
+        ] : m.content }))
 
       const url = base.endsWith('/v1/messages')
         ? base
@@ -97,7 +104,10 @@ export async function callLlmCompletion(
         body: JSON.stringify({
           model: provider.model.trim(),
           max_tokens: options?.maxTokens ?? 1024,
-          messages
+          messages: messages.map(m => ({ role: m.role, content: m.images?.length ? [
+            { type: 'text', text: m.content },
+            ...m.images.map(url => ({ type: 'image_url', image_url: { url } }))
+          ] : m.content }))
         }),
         signal: controller.signal
       })

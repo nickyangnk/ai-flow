@@ -5,6 +5,7 @@ import { FeedbackService } from './services/feedback'
 import { checkWorkbenchUpdate, releasesPage } from './services/workbench-update'
 import type {
   AttachmentImage,
+  VerificationInput,
   FeedbackInput,
   FeedbackSettings,
   CliAgentProfile,
@@ -132,6 +133,9 @@ export function registerIpcHandlers(
   })
   ipcMain.handle('engine:retry', async (_e, workItemId: string) => engine.retryCurrentNode(workItemId))
   ipcMain.handle('engine:pause', (_e, workItemId: string) => engine.pauseRun(workItemId))
+  ipcMain.handle('engine:verify', (_e, input: VerificationInput) => {
+    try { return engine.verify(input) } catch (error) { return { ok: false, error: String(error) } }
+  })
   ipcMain.handle('engine:withdraw', (_e, workItemId: string) => engine.withdraw(workItemId))
   ipcMain.handle('engine:guiLeaseStatus', () => engine.getGuiLeaseStatus())
   ipcMain.handle('engine:releaseGuiLease', (_e, runId?: string) => engine.releaseGuiLease(runId))

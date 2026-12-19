@@ -1,6 +1,6 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 和 M4 的本地功能已实现，真实模型的分析、编码和独立审查仍待验收。下一开发里程碑为 M5。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 和 4.4 节。
+> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 至 M5 已通过本地验证，真实模型与外部流水线待联调。下一开发里程碑为 M6。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 至 4.5 节。
 >
 > - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
@@ -69,7 +69,7 @@
 
 ## 三、阶段进度与工作计划（M3 → M7）
 
-> **M3、M4 待补真实模型验收，下一开发里程碑为 M5。**
+> **M3 至 M5 待补真实模型验收，下一开发里程碑为 M6。**
 
 ### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
 
@@ -116,15 +116,22 @@
 
 - **目标**：打通验证环境真实部署、失败/Bug 捕获、AI 归因分流（代码问题 vs 需求描述问题）与 3 次熔断闭环。
 - **具体任务**：
-  - [ ] **M5.1 真实多环境推进与验证信号**：完善 `deploy_dev` / `deploy_test` / `deploy_staging` 动作节点的实时日志流展示与 `waiting_signal` 挂起状态，提供工作项详情页「✓ 当前环境验证通过」与「🐛 提报环境 Bug（支持贴多张报错截图）」真实操作入口。
-  - [ ] **M5.2 AI 真实失败归因节点（`classify_failure`）**：部署失败或提报 Bug 时，引擎自动调用分析引擎结合报错日志、截图、`01-requirement.md` 与 `.kb/_meta/` 判定 `code_issue` 或 `requirement_issue` 并落盘 `items/{id}/04-defects.md`。
-  - [ ] **M5.3 双路自动自愈 + 3 次熔断**：
+  - [x] **M5.1 真实多环境推进与验证信号**：完善 `deploy_dev` / `deploy_test` / `deploy_staging` 动作节点的实时日志流展示与 `waiting_signal` 挂起状态，提供工作项详情页「✓ 当前环境验证通过」与「🐛 提报环境 Bug（支持贴多张报错截图）」真实操作入口。
+  - [x] **M5.2 AI 真实失败归因节点（`classify_failure`）**：部署失败或提报 Bug 时，引擎自动调用分析引擎结合报错日志、截图、`01-requirement.md` 与 `.kb/_meta/` 判定 `code_issue` 或 `requirement_issue` 并落盘 `items/{id}/04-defects.md`。
+  - [x] **M5.3 双路自动自愈 + 3 次熔断**：
     - `code_issue` → 自动回退 `coding` 节点唤醒 Agent 在原 Worktree 修复 → 重跑单测与代码审核；
     - `requirement_issue` → 自动生成 `.kb/` 文档冲突 Diff 提案转人工裁决 → 同步 `.kb/` 后自动唤醒 `coding` 节点按新口径重写；
     - 达 `maxAutoRetries` 上限自动进入 `paused_escalated` 熔断置顶，允许人工在「Orca 终端」直接接管修完后点击「继续流水线」。
 - **验收标准**：在一个真实任务上故意制造一次单测/部署失败或提报一条 Bug，验证引擎真实完成日志采集 → AI 归因 → 自动回环修复 → 连续失败 3 次触发熔断暂停。
 
 ---
+
+**M5 本地验证记录（2026-12-19）**
+
+- `typecheck`、`test`、`build` 通过。共 59 项测试，含 [6 项 M5 集成测试](../workbench/src/main/engine/__tests__/pipeline.test.ts)。覆盖旧流程迁移、插件停用、重启后恢复等待、过期信号拦截、单测失败回修、多图归因、知识库裁决、连续三次部署失败熔断和人工接管。仅修复部署配置时复查已有提交，不创建空提交。
+- 在隔离的 Electron 用户目录和临时 Git 仓库中，通过反馈建单与人工终审后进入 Dev。提报“链接末尾分号未去除”后，工作流回到原工作树修复，复测、复审并生成第二次提交。逐一确认 Dev、Test 和 Staging 后，任务进入预上线池，缺陷变为“已验证”。已核对 `04-defects.md` 和分支历史。
+- 测试使用模拟模型响应，Git、测试命令、本地 Shell 和引擎状态流转均实际执行。真实模型的图文归因质量、团队 CI 和部署结果仍待联调。未推送分支或发布生产。M6 接手入池摘要与生产发布安全锁。
+- [环境部署与归因](../workbench/src/main/engine/verification.ts) · [状态流转](../workbench/src/main/engine/workflow-engine.ts) · [验证入口](../workbench/src/renderer/src/components/EnvironmentVerification.tsx)
 
 ### M6：预上线池 + AI 自动生成《上线计划表》+ 生产安全锁真发布与 Worktree 清理
 
@@ -161,5 +168,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3、M4 本地验证已通过，真实模型可用后补做 M3、M4.6 验收。请按计划开发 M5，保留已审核的多仓分支、反馈人工终审和撤回保护。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 至 M5 本地验证已通过，真实模型可用后补做 M3、M4.6 与 M5 归因验收。请按计划开发 M6，保留逐环境人工验证、反馈终审、已审核的多仓分支和撤回保护。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

@@ -607,7 +607,7 @@ export function App(): React.JSX.Element {
       }
       showToast(
         action === 'approve' && app.kbConflict?.resolution === 'keep_kb'
-          ? '已保留原知识库，正在按基线重新分析'
+          ? app.gateKind === 'kb_conflict_fix' ? '保留原规则，正在按原口径修复' : '已保留原知识库，正在按基线重新分析'
           : action === 'approve'
           ? `${item.id} 审批通过，Workflow 引擎已继续推进下一节点`
           : `${item.id} 已打回，Workflow 引擎正携带意见回退上游 Agent 重做`,
@@ -744,105 +744,6 @@ export function App(): React.JSX.Element {
     if (!hasApi() || !window.confirm('撤回 ' + id + ' 的本地任务分支提交，并从待审批的上线计划中移除？已推送或已发布的任务无法撤回。')) return
     const result = await window.orcaFlow.engine.withdraw(id)
     showToast(result.ok ? '已撤回 ' + id : result.error || '撤回失败', result.ok ? 'success' : 'warn')
-  }
-
-  // Defect loop simulation (Code bug vs Requirement mismatch -> KB conflict)
-  const handleSimulateCodeBug = (itemId: string): void => {
-    updateState((prev) => {
-      const target = prev.workItems.find((w) => w.id === itemId)
-      if (!target) return prev
-      const nextRetry = target.retryCount + 1
-      const hitBreaker = nextRetry >= prev.guardrails.maxAutoRetries
-      const defId = `DEF-${Math.floor(100 + Math.random() * 899)}`
-      const nextItems = prev.workItems.map((w) =>
-        w.id === itemId
-          ? {
-              ...w,
-              retryCount: nextRetry,
-              defects: [
-                {
-                  id: defId,
-                  env: 'test' as const,
-                  title: `代码缺陷：边界空指针异常（第 ${nextRetry} 次自动回环）`,
-                  status: hitBreaker ? '触发熔断·转人工' : 'AI 自动修复中',
-                  time: nowTime()
-                },
-                ...w.defects
-              ]
-            }
-          : w
-      )
-      const nextApprovals =
-        hitBreaker && !prev.approvals.some((a) => a.itemId === itemId)
-          ? [
-              {
-                id: `APP-CB-${Date.now().toString().slice(-4)}`,
-                itemId,
-                gateKind: 'escalated' as const,
-                gateLabel: '重试熔断接管',
-                stopType: 'circuit_breaker' as const,
-                stopTag: '重试熔断',
-                stopReason: `同阶段自动修复已达上限（${nextRetry}/${prev.guardrails.maxAutoRetries}），系统已强制熔断并请求人工介入。`,
-                scores: { req: 86, arch: 82, test: 64, safety: 85 },
-                time: '刚刚'
-              },
-              ...prev.approvals
-            ]
-          : prev.approvals
-      return { ...prev, workItems: nextItems, approvals: nextApprovals }
-    })
-    showToast(`已记录测试环境代码缺陷并触发回环计数`, 'warn')
-  }
-
-  const handleSimulateReqMismatch = (itemId: string): void => {
-    const item = state.workItems.find((w) => w.id === itemId)
-    if (!item) return
-    const appId = `APP-KB-${Date.now().toString().slice(-4)}`
-    updateState((prev) => ({
-      ...prev,
-      workItems: prev.workItems.map((w) =>
-        w.id === itemId
-          ? {
-              ...w,
-              defects: [
-                {
-                  id: `DEF-REQ-${Date.now().toString().slice(-3)}`,
-                  env: 'test',
-                  title: '需求描述与 .kb/ 领域文档口径不一致（需人工裁决）',
-                  status: '待知识库冲突裁决',
-                  time: nowTime()
-                },
-                ...w.defects
-              ]
-            }
-          : w
-      ),
-      approvals: [
-        {
-          id: appId,
-          itemId,
-          gateKind: 'kb_conflict_fix',
-          gateLabel: '需求冲突与知识库同步',
-          stopType: 'kb_conflict',
-          stopTag: '知识库冲突',
-          stopReason: `验证环节判定为「需求描述与现存 .kb/ 规范不一致」，已暂停修复并生成文档 Diff 等待人工裁决。`,
-          scores: { req: 74, arch: 90, test: 85, safety: 91 },
-          time: '刚刚',
-          kbConflict: {
-            targetFile: '_meta/domain-rules.md',
-            summary: `${item.id} 业务规则与 _meta/domain-rules.md 既有口径冲突`,
-            oldLines: ['- 原规则：所有变更均沿用既有超时与重试阈值。'],
-            newLines: [`+ 新规则（来自 ${item.id}）：允许按业务场景动态配置阈值并记录审计流水。`],
-            updatedDocContent: `# 领域业务规范（已由 ${item.id} 自动更新）\n\n- 新规则（来自 ${item.id}）：允许按业务场景动态配置阈值并记录审计流水。\n- 更新时间：${nowTime()}\n`,
-            resolution: 'update_kb'
-          }
-        },
-        ...prev.approvals.filter((a) => a.itemId !== itemId)
-      ]
-    }))
-    setSelectedApprovalId(appId)
-    setView('inbox')
-    showToast(`已将 ${item.id} 路由至「知识库冲突裁决」`, 'warn')
   }
 
   // Release Hub handlers
@@ -1673,8 +1574,6 @@ export function App(): React.JSX.Element {
               onRunCliAgent={(id, idx, profileId, prompt) => void handleRunCliAgent(id, idx, profileId, prompt)}
               onStopCliAgent={(rid) => void handleStopCliAgent(rid)}
               onExecShell={(id, idx, cmd) => void handleExecShell(id, idx, cmd)}
-              onSimulateCodeBug={handleSimulateCodeBug}
-              onSimulateReqMismatch={handleSimulateReqMismatch}
             />
           )}
 

@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PRESET_MATRICES } from '../../../shared/seed'
+import { DEFAULT_WORKFLOWS, PRESET_MATRICES } from '../../../shared/seed'
 import type { SubTask } from '../../../shared/types'
 import { LocalStateStore } from '../../services/db-store'
 import { FeedbackService } from '../../services/feedback'
-import { readKbFile } from '../../services/kb-service'
+import { readKbFile, writeKbFile } from '../../services/kb-service'
 import { applyEdits, parseReview } from '../code-pipeline'
 import { WorkflowEngine } from '../workflow-engine'
 
@@ -59,11 +59,18 @@ function fixture(names = ['web', 'api']) {
   store.save(state)
   const prompts: Array<{ repo: string; feedbackNote: string; sources: Record<string,string> }> = []
   const reviews: string[] = []
-  const options = { low: false, reject: false, block: false, first: true }
+  const diagnoses: unknown[] = []
+  const options = { low: false, reject: false, block: false, first: true, testFail: false,
+    diagnosis: 'code_issue', conflict: undefined as unknown }
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     const prompt = body.messages[1].content
     const reply = (answer: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] })
+    if (body.messages[0].content.includes('失败归因专家')) {
+      diagnoses.push(prompt)
+      return reply({ kind: options.diagnosis, reason: '环境日志显示格式不匹配', advice: '保留 CSV 并修复格式',
+        kbConflict: options.conflict })
+    }
     if (body.model === 'critic') {
       reviews.push(prompt)
       return reply({ ...review, scores: options.low ? { ...review.scores, safety: 1 } : review.scores,
@@ -74,8 +81,10 @@ function fixture(names = ['web', 'api']) {
     const data = JSON.parse(prompt)
     prompts.push(data)
     if (options.block) return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('cancel'))))
-    return reply({ edits: [{ file, before: data.sources[file], after: 'module.exports = "CSV,XLSX"' },
-      { file: 'notes.md', before: data.sources['notes.md'] || '', after: options.first ? 'v1' : 'v2' }] })
+    const attempt = prompts.filter(p => p.repo === data.repo).length
+    return reply({ edits: [{ file, before: data.sources[file], after: options.testFail && attempt === 1 ?
+      'module.exports = "CSV"' : 'module.exports = "CSV,XLSX"' },
+      { file: 'notes.md', before: data.sources['notes.md'] || '', after: options.first ? 'v' + attempt : 'v2' }] })
   })
   const engine = new WorkflowEngine(store, { onStateChanged() {}, onRunLog() {}, onGuiLeaseChanged() {} })
   const item = () => store.load().workItems[0]
@@ -83,13 +92,13 @@ function fixture(names = ['web', 'api']) {
   const wait = async (status: string) => {
     const start = Date.now()
     while (run()?.status !== status && Date.now() - start < 45000) {
-      if (run()?.status === 'failed') throw new Error(run().lastError)
+      if (run()?.status === 'failed' && status !== 'failed') throw new Error(run().lastError)
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     expect(run().status, run()?.lastError).toBe(status)
   }
   const decide = (action: 'approve' | 'reject') => engine.resumeGate({ workItemId: item().id, action, comment: '保留兼容性' })
-  return { state, store, space, wf, engine, prompts, reviews, options, item, run, wait, decide, root }
+  return { state, store, space, wf, engine, prompts, reviews, options, item, run, wait, decide, root, diagnoses }
 }
 
 describe('M4 multi-repository workflow', () => {
@@ -230,4 +239,155 @@ describe('M4 multi-repository workflow', () => {
     expect(() => parseReview({ ...review, inlineFindings: [{}] }, 'x', [])).toThrow()
     expect(() => applyEdits({} as SubTask, new Map(), [{ file: '../x', before: '', after: 'x' }])).toThrow()
   })
+})
+
+function verificationFixture() {
+  const f = fixture(['web'])
+  const nodes = DEFAULT_WORKFLOWS['default-rd'].nodes
+  f.wf.nodes = structuredClone(nodes)
+  f.space.defaultDeploy = 'shell'
+  const plugin = f.state.plugins.find(p => p.id === 'shell')!
+  plugin.config.endpoint = 'node -e "console.log(process.env.ORCA_ENV, process.env.ORCA_WORK_ITEM)"'
+  const verify = (action: 'verified' | 'bug', engine = f.engine) => engine.verify({
+    action, itemId: taskId, runId: f.run().runId, execId: f.run().verification!.execId,
+    description: '导出文件的表头缺失'
+  })
+  const waitEnv = async (env: string) => {
+    await f.wait('waiting_signal')
+    expect(f.run().verification?.env).toBe(env)
+    expect(f.item().env).toBe(env)
+    expect(text(f.run().verification!.log)).toContain(env + ' ' + taskId)
+  }
+  return { ...f, plugin, verify, waitEnv }
+}
+
+describe('M5 verification and defect handling', () => {
+  it('splits the legacy default rollout once and preserves a custom adapter', () => {
+    const f = verificationFixture()
+    const index = f.wf.nodes.findIndex(n => n.id === 'deploy_dev')
+    f.wf.nodes.splice(index, 3, { ...f.wf.nodes[index], id: 'deploy_dev_test', env: undefined, adapter: 'shell' })
+    f.store.save(f.state)
+    const profile = join(f.root, 'profile')
+    for (let i = 0; i < 2; i++) {
+      const store = new LocalStateStore(profile)
+      const state = store.load()
+      const nodes = state.workflows['default-rd'].nodes.filter(n => n.type === 'action')
+      expect(nodes.map(n => n.env)).toEqual(['dev', 'test', 'staging'])
+      expect(nodes.every(n => n.adapter === 'shell' && n.hasLoop)).toBe(true)
+      store.save(state)
+    }
+  })
+
+  it('blocks an inactive adapter and rechecks the original diff after a deployment-only manual fix', async () => {
+    const f = verificationFixture()
+    f.plugin.connected = false
+    f.state.guardrails.maxAutoRetries = 1
+    await f.engine.startRun(taskId)
+    await f.wait('failed')
+    expect(f.run().lastError).toContain('集成插件')
+    expect(f.item().defects).toHaveLength(0)
+    const original = f.item().subtasks[0].commitId
+    const plugin = f.store.load().plugins.find(p => p.id === 'shell')!
+    const command = plugin.config.endpoint
+    plugin.connected = true
+    plugin.config.endpoint = 'node -e "process.exit(1)"'
+    expect((await f.engine.retryCurrentNode(taskId)).ok).toBe(true)
+    await f.wait('paused_escalated')
+    f.store.load().plugins.find(p => p.id === 'shell')!.config.endpoint = command
+    expect((await f.engine.retryCurrentNode(taskId)).ok).toBe(true)
+    await f.waitEnv('dev')
+    expect(f.item().subtasks[0].commitId).toBe(original)
+    expect(f.prompts).toHaveLength(1)
+    expect(f.reviews).toHaveLength(2)
+    expect(f.reviews[1]).toContain('CSV,XLSX')
+  }, 90000)
+
+  it('requires a distinct verification for every environment and persists the wait across restart', async () => {
+    const f = verificationFixture()
+    await f.engine.startRun(taskId)
+    await f.waitEnv('dev')
+    const stale = { action: 'verified' as const, itemId: taskId, runId: f.run().runId, execId: f.run().verification!.execId }
+    expect((await f.engine.retryCurrentNode(taskId)).ok).toBe(false)
+    const reopened = new LocalStateStore(join(f.root, 'profile'))
+    const events: string[] = []
+    const engine = new WorkflowEngine(reopened, { onStateChanged() {}, onGuiLeaseChanged() {}, onRunLog(e) { events.push(e.text) } })
+    engine.recoverRunsOnBoot()
+    const run = () => reopened.load().workflowRuns[taskId]
+    expect(run().status).toBe('waiting_signal')
+    expect(engine.verify(stale).ok).toBe(true)
+    expect(engine.verify(stale).ok).toBe(false)
+    for (const env of ['test', 'staging']) {
+      await vi.waitFor(() => expect(run().status, run().lastError).toBe('waiting_signal'), { timeout: 15000 })
+      expect(events.some(t => t.includes(env + ' ' + taskId))).toBe(true)
+      expect(engine.verify(stale).ok).toBe(false)
+      expect(run().verification?.env).toBe(env)
+      expect(engine.verify({ ...stale, execId: run().verification!.execId }).ok).toBe(true)
+    }
+    await vi.waitFor(() => expect(run().status).toBe('completed'))
+    expect(reopened.load().workItems[0].env).toBe('ready_prod')
+  }, 90000)
+
+  it('classifies failed unit tests before review and repairs in the same checkout', async () => {
+    const f = verificationFixture()
+    f.options.testFail = true
+    await f.engine.startRun(taskId)
+    await f.waitEnv('dev')
+    expect(f.diagnoses).toHaveLength(1)
+    expect(f.diagnoses[0]).toContain('exit=1')
+    expect(f.prompts[1].feedbackNote).toContain('保留 CSV 并修复格式')
+    expect(f.reviews).toHaveLength(1)
+    expect(f.item().defects[0]).toMatchObject({ diagnosis: 'code_issue', status: '已验证' })
+    expect(readKbFile(f.space.kbPath, 'items/' + taskId + '/04-defects.md')).toContain('code_issue')
+  }, 90000)
+
+  it('routes reported requirement issues with images to a KB decision, then re-tests and reviews a new commit', async () => {
+    const f = verificationFixture()
+    const target = '_meta/export.md'
+    writeKbFile(f.space.kbPath, target, '仅 CSV')
+    f.options.diagnosis = 'requirement_issue'
+    f.options.conflict = { targetFile: target, summary: '规则遗漏', updatedDocContent: 'CSV 和 XLSX 都支持表头' }
+    await f.engine.startRun(taskId)
+    await f.waitEnv('dev')
+    const original = f.item().subtasks[0]
+    const images = ['1', '2'].map(id => ({ id, name: id + '.png', path: '', dataUrl: 'data:image/png;base64,aGVsbG8=' }))
+    expect(f.engine.verify({ action: 'bug', itemId: taskId, runId: f.run().runId, execId: f.run().verification!.execId,
+      description: '缺少表头', attachments: images }).ok).toBe(true)
+    await f.wait('paused_human')
+    expect(f.store.load().approvals[0]).toMatchObject({ gateKind: 'kb_conflict_fix', kbConflict: { oldLines: ['仅 CSV'] } })
+    expect(f.diagnoses[0]).toHaveLength(3)
+    expect(JSON.stringify(f.diagnoses)).toContain('image_url')
+    expect(readKbFile(f.space.kbPath, target)).toBe('仅 CSV')
+    expect((await f.decide('approve')).ok).toBe(true)
+    await f.waitEnv('dev')
+    expect(f.prompts[1].feedbackNote).toContain('CSV 和 XLSX 都支持表头')
+    expect(readKbFile(f.space.kbPath, target)).toBe('CSV 和 XLSX 都支持表头')
+    expect(f.reviews).toHaveLength(2)
+    expect(f.item().subtasks[0].worktree).toBe(original.worktree)
+    expect(f.item().subtasks[0].baseCommit).toBe(original.commitId)
+    expect(f.verify('verified').ok).toBe(true)
+    await f.waitEnv('test')
+    expect(f.item().defects[0].status).toBe('已验证')
+    expect(f.run().retryCounters.deploy_dev).toBe(0)
+  }, 100000)
+
+  it('stops three consecutive deployment failures, then tests a manual fix without invoking the coder', async () => {
+    const f = verificationFixture()
+    f.plugin.config.endpoint = 'node -e "console.error(789);process.exit(3)"'
+    await f.engine.startRun(taskId)
+    await f.wait('paused_escalated')
+    expect(f.run().retryCounters.deploy_dev).toBe(3)
+    expect(f.diagnoses).toHaveLength(2)
+    expect(f.diagnoses[0]).toContain('789')
+    expect(f.item().defects).toHaveLength(3)
+    expect(f.prompts).toHaveLength(3)
+    expect(f.store.load().approvals[0].gateKind).toBe('escalated')
+    writeFileSync(join(f.item().subtasks[0].worktree, 'notes.md'), 'manual fix')
+    f.store.load().plugins.find(p => p.id === 'shell')!.config.endpoint = 'node -e "console.log(process.env.ORCA_ENV, process.env.ORCA_WORK_ITEM)"'
+    expect((await f.engine.retryCurrentNode(taskId)).ok).toBe(true)
+    await f.waitEnv('dev')
+    expect(f.prompts).toHaveLength(3)
+    expect(f.reviews).toHaveLength(4)
+    expect(f.run().retryCounters.deploy_dev).toBe(0)
+    expect(text(join(f.item().subtasks[0].worktree, 'notes.md'))).toBe('manual fix')
+  }, 120000)
 })

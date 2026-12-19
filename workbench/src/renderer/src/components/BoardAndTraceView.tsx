@@ -7,6 +7,7 @@ import type {
   WorkItemType
 } from '@shared/types'
 import { ENV_META, PIPELINE_STAGES, TYPE_META } from './ui-meta'
+import { EnvironmentVerification } from './EnvironmentVerification'
 import { XtermPanel } from './XtermPanel'
 
 interface BoardViewProps {
@@ -154,6 +155,8 @@ export function BoardView({ state, onOpenTrace, onJumpToApproval }: BoardViewPro
                               </span>
                             ) : app ? (
                               <span className="px-1.5 py-0.5 rounded border tint-error">待{app.gateLabel}</span>
+                            ) : state.workflowRuns[it.id]?.verification ? (
+                              <span className="px-1.5 py-0.5 rounded border tint-warning">{it.env.toUpperCase()} · 待验证</span>
                             ) : it.feedback && !state.workflowRuns[it.id] ? (
                               <span className="px-1.5 py-0.5 rounded border tint-muted">反馈 · 待启动</span>
                             ) : it.stageIdx >= 8 ? (
@@ -275,14 +278,13 @@ interface TraceViewProps {
   onRunCliAgent: (itemId: string, subIdx: number, profileId: string, prompt: string) => void
   onStopCliAgent: (runId: string) => void
   onExecShell: (itemId: string, subIdx: number, cmd: string) => void
-  onSimulateCodeBug: (itemId: string) => void
-  onSimulateReqMismatch: (itemId: string) => void
 }
 
 export function TraceView(props: TraceViewProps): React.JSX.Element {
   const { state, itemId } = props
   const it = state.workItems.find((w) => w.id === itemId) || state.workItems[0]
   const [tab, setTab] = useState(props.initialTab || 'overview')
+  const [terminalIdx, setTerminalIdx] = useState(0)
   const [shellCmd, setShellCmd] = useState('')
   const [selectedAgentId, setSelectedAgentId] = useState(state.agentProfiles[0]?.id || 'claude-code')
   const [agentPrompt, setAgentPrompt] = useState(
@@ -313,6 +315,8 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
   const itemLogs = props.agentLogs.filter((l) => l.itemId === it.id)
   const itemEngineLogs = props.engineLogs.filter((l) => l.workItemId === it.id)
   const runIdForItem = props.activeRunIds.find((rid) => rid.startsWith(`cli-${it.id}`))
+  const terminalRepo = it.subtasks[terminalIdx] || it.subtasks[0]
+  const taskSpace = state.spaces[it.feedback?.spaceId || it.spaceId || state.spaceId]
   const capped = it.retryCount >= state.guardrails.maxAutoRetries
 
   const tabs = [
@@ -326,6 +330,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
 
   const runStatusLabel: Record<string, { label: string; cls: string }> = {
     running: { label: '⚡ 引擎运行中', cls: 'tint-primary' },
+    waiting_signal: { label: '待环境验证', cls: 'tint-warning' },
     paused_human: { label: '👤 等待人工确认', cls: 'tint-warning' },
     paused_escalated: { label: '🛑 已熔断接管', cls: 'tint-error' },
     failed: { label: '✕ 节点执行失败', cls: 'tint-error' },
@@ -371,7 +376,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
             >
               ⏸ 紧急暂停
             </button>
-          ) : wfRun.status === 'failed' || wfRun.status === 'paused_human' ? (
+          ) : wfRun.status === 'failed' || (wfRun.status === 'paused_human' && (!app || app.gateKind === 'code_review')) ? (
             <button
               onClick={() => props.onRetryWorkflow(it.id)}
               className="px-3 py-1.5 rounded-md border tint-warning font-medium cursor-pointer"
@@ -390,15 +395,18 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
         </div>
       </div>
 
+      {wfRun?.verification && <EnvironmentVerification key={wfRun.verification.execId} run={wfRun} />}
       {wfRun?.lastError && (
         <div className="px-6 py-2.5 border-b border-[var(--error)] tint-error text-xs flex flex-wrap items-center justify-between gap-2">
           <span>引擎提示：{wfRun.lastError}</span>
+          {wfRun.repair?.phase === 'escalated' && tab !== 'terminal' ?
+            <button onClick={() => setTab('terminal')} className="rounded border px-3 py-1 cursor-pointer">打开 Orca 终端接管</button> :
           <button
             onClick={() => props.onRetryWorkflow(it.id)}
             className="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] cursor-pointer select-none"
           >
-            ↻ 重试此节点
-          </button>
+            {wfRun.repair?.phase === 'escalated' ? '已手动修复，继续流水线' : '↻ 重试此节点'}
+          </button>}
         </div>
       )}
 
@@ -414,7 +422,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
             if (isEsc || wfRun?.status === 'failed') {
               cls = 'tint-error font-semibold'
               prefix = '🛑 '
-            } else if (app || wfRun?.status === 'paused_human') {
+            } else if (app || wfRun?.status === 'paused_human' || wfRun?.status === 'waiting_signal') {
               cls = 'tint-warning font-semibold'
               prefix = '👤 '
             } else {
@@ -522,7 +530,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                             ? 'tint-success'
                             : ex.status === 'failed' || ex.status === 'rejected'
                               ? 'tint-error'
-                              : ex.status === 'waiting_human'
+                              : ex.status === 'waiting_human' || ex.status === 'waiting_signal'
                                 ? 'tint-warning'
                                 : 'tint-primary'
                         }`}
@@ -645,18 +653,21 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
 
         {tab === 'terminal' && (
           <div className="space-y-4">
-            <XtermPanel
-              sessionId={`trace-${it.id}`}
+            {it.subtasks.length > 1 && <div className="flex gap-2 flex-wrap">{it.subtasks.map((sub, idx) =>
+              <button key={sub.repo} onClick={() => setTerminalIdx(idx)}
+                className={'text-xs px-3 py-1.5 border rounded cursor-pointer ' + (idx === terminalIdx ? 'tint-primary' : '')}>{sub.repo}</button>)}</div>}
+            <XtermPanel key={terminalRepo?.repo}
+              sessionId={`trace-${it.id}-${terminalIdx}`}
               cwd={
-                (it.subtasks[0]?.worktree && !it.subtasks[0].worktree.startsWith('.worktrees/')
-                  ? it.subtasks[0].worktree
-                  : it.subtasks[0]?.repoPath) ||
-                state.spaces[state.spaceId]?.kbPath ||
+                (terminalRepo?.worktree && !terminalRepo.worktree.startsWith('.worktrees/')
+                  ? terminalRepo.worktree
+                  : terminalRepo?.repoPath) ||
+                taskSpace?.kbPath ||
                 '.'
               }
               extraDirs={[
-                state.spaces[state.spaceId]?.kbPath || '',
-                it.subtasks[0]?.repoPath ? `${it.subtasks[0].repoPath}/.git` : ''
+                taskSpace?.kbPath || '',
+                terminalRepo?.repoPath ? `${terminalRepo.repoPath}/.git` : ''
               ].filter(Boolean)}
               agentProfiles={state.agentProfiles}
               detectedAgents={props.detectedAgents}
@@ -721,7 +732,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 onChange={(e) => setShellCmd(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && shellCmd.trim()) {
-                    props.onExecShell(it.id, 0, shellCmd.trim())
+                    props.onExecShell(it.id, terminalIdx, shellCmd.trim())
                     setShellCmd('')
                   }
                 }}
@@ -740,21 +751,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                 自愈回环计数：<b className={capped ? 'text-[var(--error)]' : ''}>{it.retryCount}/{state.guardrails.maxAutoRetries}</b>
                 {capped ? '（已触发熔断上限）' : ''}
               </span>
-              <div className="flex flex-wrap gap-2 select-none">
-                <button
-                  onClick={() => props.onSimulateReqMismatch(it.id)}
-                  className="px-3 py-1.5 rounded-md border tint-primary font-medium cursor-pointer"
-                >
-                  📝 模拟归因「需求描述问题」(同步知识库)
-                </button>
-                <button
-                  onClick={() => props.onSimulateCodeBug(it.id)}
-                  disabled={capped}
-                  className="px-3 py-1.5 rounded-md border tint-warning font-medium cursor-pointer disabled:opacity-50"
-                >
-                  {capped ? '🛑 已达熔断上限' : '⚡ 模拟提报代码 Bug'}
-                </button>
-              </div>
+              <span className="text-[var(--muted-foreground)]">验证过程中可在页顶提报 Bug，完整记录见 04-defects.md</span>
             </div>
             {it.defects.length > 0 ? (
               it.defects.map((d, idx) => (
@@ -762,13 +759,19 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
                   key={`${d.id}-${idx}`}
                   className="p-4 rounded-xl bg-[var(--card)] border border-[var(--card-border)] flex justify-between gap-3"
                 >
-                  <span>
-                    <b className="mono mr-2">{d.id}</b>
-                    {d.title}
-                  </span>
+                  <div className="space-y-1 min-w-0 break-all">
+                    <b className="mono mr-2">{d.id} · {d.source === 'tests' ? '单测' : d.env.toUpperCase()} · {d.time}</b>
+                    <p>{d.title}</p>
+                    {d.reason && <p>{d.diagnosis === 'code_issue' ? '代码问题' : '需求问题'} · {d.reason}</p>}
+                    {d.advice && <p className="text-[var(--muted-foreground)]">{d.advice}</p>}
+                    {d.evidence && <details><summary className="cursor-pointer">日志摘要</summary>
+                      <pre className="whitespace-pre-wrap select-text">{d.evidence}</pre></details>}
+                    {d.attachments?.map((img, i) => <button key={img.id} onClick={() => void window.orcaFlow.shell.openPath(img.path)}
+                      className="text-[var(--primary)] mr-3 cursor-pointer">查看截图 {i + 1}</button>)}
+                  </div>
                   <span
                     className={`shrink-0 px-2 py-0.5 rounded border ${
-                      d.status.includes('熔断') || d.status === '失败' ? 'tint-error' : 'tint-warning'
+                      d.status === '已验证' ? 'tint-success' : d.status.includes('熔断') || d.status === '失败' ? 'tint-error' : 'tint-warning'
                     }`}
                   >
                     {d.status}

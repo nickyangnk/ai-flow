@@ -98,6 +98,7 @@ export function serializeWorkflowYaml(wf: WorkflowDefinition, guardrails: Guardr
       id: n.id,
       name: n.name,
       type: n.type,
+      ...(n.type === 'action' && n.env ? { env: n.env } : {}),
       ...(n.policyKey ? { policyKey: n.policyKey } : {}),
       executor: n.executor,
       ...(n.adapter && n.adapter !== '-' ? { adapter: n.adapter } : {}),
@@ -130,6 +131,7 @@ export function parseWorkflowYaml(yamlText: string): {
       const n = (raw || {}) as Record<string, unknown>
       return {
         id: String(n.id || `stage_${i + 1}`),
+        env: ['dev', 'test', 'staging'].includes(String(n.env)) ? n.env as WorkflowNode['env'] : undefined,
         name: String(n.name || '未命名节点'),
         type: (['scanner', 'agent', 'gate', 'action', 'release_pool'].includes(String(n.type))
           ? String(n.type)

@@ -317,17 +317,27 @@ export function StudioView(props: StudioViewProps): React.JSX.Element {
                         onChange={(e) => props.onUpdateNode(safeIdx, { adapter: e.target.value })}
                         className="w-full bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-2 text-[var(--foreground)]"
                       >
-                        <option value="-">无（内置）</option>
+                        <option value="-">{selNode.type === 'action' ? '使用团队默认发布适配器' : '无（内置）'}</option>
                         <option value="git_worktree">Orca Git Worktree</option>
                         <option value="orca_diff">Orca Diff Viewer</option>
                         <option value="webhook">通用 Webhook (真实执行)</option>
                         <option value="shell">本地 Shell (真实执行)</option>
                         <option value="yunxiao_projex">阿里云效 Projex</option>
-                        <option value="yunxiao_flow">阿里云效 Flow</option>
+                        <option value="yunxiao-flow">阿里云效 Flow</option>
+                        <option value="jenkins-selfhosted">自建 Jenkins</option>
                         <option value="github_actions">GitHub Actions</option>
                       </select>
                     </div>
                   </div>
+                  {selNode.type === 'action' && (
+                    <label className="flex items-center gap-3">验证环境
+                      <select value={selNode.env || ''} onChange={e => props.onUpdateNode(safeIdx, { env: (e.target.value || undefined) as WorkflowNode['env'] })}
+                        className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-2">
+                        <option value="">按节点名称识别</option>
+                        <option value="dev">Dev</option><option value="test">Test</option><option value="staging">Staging</option>
+                      </select>
+                    </label>
+                  )}
                   {selNode.type === 'gate' && (
                     <div>
                       <label className="block text-[var(--muted-foreground)] mb-1.5">本卡点审批模式覆盖</label>
