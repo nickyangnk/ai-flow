@@ -13,6 +13,7 @@ import type { StorageSummary, WorkbenchState } from '../../shared/types'
 import { ensureKbRoot } from './kb-service'
 
 interface SettingsPartition {
+  feedbackSettings: WorkbenchState['feedbackSettings']
   activePreset: WorkbenchState['activePreset']
   policyMatrix: WorkbenchState['policyMatrix']
   guardrails: WorkbenchState['guardrails']
@@ -71,7 +72,7 @@ export class LocalStateStore {
   private readonly defaultKbBaseDir: string
   private cache: WorkbenchState | null = null
 
-  constructor(userDataDir: string) {
+  constructor(private readonly userDataDir: string) {
     this.dataDir = join(userDataDir, 'data')
     this.runsDir = join(userDataDir, 'runs')
     this.attachmentsDir = join(userDataDir, 'attachments')
@@ -86,6 +87,10 @@ export class LocalStateStore {
 
   getRunsDir(): string {
     return this.runsDir
+  }
+
+  getFeedbackDir(): string {
+    return join(this.userDataDir, 'feedback')
   }
 
   getAttachmentsDir(): string {
@@ -167,8 +172,8 @@ export class LocalStateStore {
   }
 
   save(next: WorkbenchState): WorkbenchState {
-    this.cache = next
     const settingsPart: SettingsPartition = {
+      feedbackSettings: next.feedbackSettings,
       activePreset: next.activePreset,
       policyMatrix: next.policyMatrix,
       guardrails: next.guardrails,
@@ -199,6 +204,7 @@ export class LocalStateStore {
     writeJsonAtomic(this.settingsPath, settingsPart)
     writeJsonAtomic(this.spacesPath, spacesPart)
     writeJsonAtomic(this.runtimePath, runtimePart)
+    this.cache = next
     this.ensureSpacesKb(next)
     return next
   }

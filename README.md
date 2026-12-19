@@ -7,9 +7,10 @@ AI 时代产品研发工作台（OrcaFlow），参考开源项目 [`stablyai/orc
 - `workbench/` — **OrcaFlow 本地 Electron 桌面工作台（当前已完成 M1 & M2，可直接运行）**
   - Electron 34 + electron-vite + React 19 + TypeScript + Tailwind CSS 4
   - 已落地能力：方案 A 轻量分表 JSON 存储、AI 执行引擎设置（LLM API / 本机 CLI 自由切换）、零硬编码多源 Agent 自动发现、Orca 式内嵌 `xterm.js` + ConPTY 真交互终端（支持 `Ctrl+V` 贴图）、审批多图粘贴、事件驱动 Workflow DAG 状态机引擎（含 6×3 权责矩阵、硬红线、桌面 GUI 互斥锁与重启恢复）
-- `docs/WORK_PLAN.md` — **项目工作计划与跨对话交接文档（含 M1-M2 已完成清单、M3-M7 施工计划与新对话续接提示词）**
-- `docs/PRESENTATION_GUIDE.md` — **项目分享演讲指南与一页提词卡（含开场故事、5 步真机演示剧本与 Q&A 备弹）**
-- `docs/product_and_architecture_design.md` — 产品与架构设计方案（含渐进式自治 L1/L2/L3、知识库冲突检测与同步闭环、Workflow YAML DSL、插件接口与三期实施路线）
+  - [意见反馈与版本更新](#意见反馈与版本更新)支持本机记录、团队收集、维护端建单和正式版本检查。
+- [工作计划与开发交接](docs/WORK_PLAN.md) — M1、M2 交付记录、反馈功能验收结果及 M3 至 M7 计划。
+- [演示指南与提词卡](docs/PRESENTATION_GUIDE.md) — 5 步演示、可选的反馈建单演示及常见问题。
+- [产品与架构设计](docs/product_and_architecture_design.md) — 自治等级、反馈流转、知识库、工作流定义与插件接口。
 - `docs/orca_workbench_prototype.html` — 高保真可交互原型（v2.3，支持独立浏览器打开及深浅色主题切换）
 - `orca/` — 上游 `stablyai/orca` 基准源码参考（commit `0b4f4286`）
 
@@ -18,16 +19,45 @@ AI 时代产品研发工作台（OrcaFlow），参考开源项目 [`stablyai/orc
 要求：Node.js `>= 20`（已在 Node `v22.12.0` + Windows 验证）、`pnpm`、本机 `git`。
 
 ```bash
-cd workbench
-pnpm install
-pnpm dev
+pnpm --dir workbench install
+pnpm --dir workbench dev
 ```
 
-常用校验命令：
+在仓库根目录运行以下命令校验工作台。
 
 ```bash
-cd workbench
-pnpm run typecheck
-pnpm run test
-pnpm run build
+pnpm --dir workbench run typecheck
+pnpm --dir workbench run test
+pnpm --dir workbench run build
 ```
+
+## 意见反馈与版本更新
+
+工作台左下角提供 **意见反馈** 和 **版本更新**。初次使用时，意见仅保存在本机。要让反馈进入 OrcaFlow 自己的研发流程，需要配置一台维护机。
+
+### 提交反馈
+
+1. 打开「意见反馈 → 提交意见」，选择「问题反馈」「功能建议」或「体验改进」，填写标题和详细说明。
+2. 在「我的反馈」查看本机记录。需要多人收集时，成员和维护机在「收集设置」中选择同一个团队共享目录并保存。之后提交的新反馈会写入该目录。
+3. 选择共享目录前提交的意见、共享写入失败的意见都保留在本机。需要发送时，在「我的反馈」逐条点击「补发到共享目录」。
+
+共享目录的读者可以查看反馈原文。建议使用仅团队可访问的独立目录，避免填写密钥和敏感信息。「已写入共享目录」仅表示文件写入成功，当前没有跨电脑的任务状态回传。
+
+### 配置维护机
+
+1. 在正式工作区打开「系统设置 → 团队空间与 Git 仓库 → 绑定本机 Git 仓库目录」，选择包含 `workbench/package.json` 的 **ai-flow 仓库根目录**。
+2. 打开「意见反馈 → 收集设置」，选择已绑定的维护端仓库，先保持 L3 自动启动关闭。单机试用可留空共享目录。
+3. 点击「保存设置」。维护机会立即读取本机和共享目录中尚未建单的反馈，之后在工作台运行期间定期同步。也可点击「立即同步」。
+4. 在「全景看板」查找 `FB-` 开头的工作项。问题反馈归为生产缺陷，功能建议和体验改进归为任务。打开详情可查看原文或手动启动工作流。
+
+**单机验收**　提交一条本机反馈，配置维护机后连续同步两次。看板应只有一个对应工作项，状态为「反馈 · 待启动」。在知识库的 `items/{工作项编号}/00-intake.md` 中可以核对原文和版本。
+
+### 启用 L3 自动启动
+
+在维护端勾选「L3 下自动启动新建反馈的迭代流程」，同时开启全局 L3、巡检和对应类型的自动认领。分析、编码、审查均需配置已启用的 LLM API，默认工作流须在部署和发布前设置代码审核节点。
+
+自动启动只在建单时判断。尚未建单的历史反馈也可能触发流程，已有的待启动任务仍需手动启动。当前代码审核保留人工确认。详细规则见[产品与架构设计](docs/product_and_architecture_design.md)第 2.3 节。
+
+### 检查客户端版本
+
+点击「版本更新」查询 [GitHub Releases](https://github.com/nickyangnk/ai-flow/releases)。发现新版时可查看更新说明并前往发布页下载。若仓库需要登录、尚无公开正式版或网络不可用，工作台会提示无法确认最新版本。当前不会自动安装、覆盖本地源码或重启。

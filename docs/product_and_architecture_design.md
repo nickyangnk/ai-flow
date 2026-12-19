@@ -1,7 +1,7 @@
 # AI 时代产品研发工作台（基于 Orca 改造）产品与架构设计方案
 
 > [!IMPORTANT]
-> 本方案基于 [ai时代产品研发流程.xmind](file:///D:/app/tools/xmind/xMindSave/ai时代产品研发流程.xmind) 与开源项目 `stablyai/orca` 制定，并融合了需求访谈中确认的全部架构边界。**请审阅确认本方案，确认后我们将基于本文档的「信息架构与核心交互」直接产出高保真交互原型。**
+> 本文同时描述目标架构与分阶段实现。当前独立桌面端位于 [workbench](../workbench/)，已完成 M1、M2、产品意见收集和客户端版本检查。第 2.3 节说明反馈建单与 L3 自动启动的实际边界。各阶段验收进度见[工作计划](WORK_PLAN.md)。
 
 ---
 
@@ -11,8 +11,8 @@
 
 | 决策维度 | 已确认方案 | 核心价值 |
 | :--- | :--- | :--- |
-| **1. 部署形态** | 纯本地桌面端（Fork `stablyai/orca` Electron 客户端改造） | 复用 Orca 成熟的本地 Git Worktree 与多 CLI Agent 调度能力，研发开箱即用 |
-| **2. 工作项来源** | 工作台内置本地任务库 + 插件化双向同步外部系统（如**阿里云效**） | 离线/独立可用，同时可自动拉取团队需求、工单与测试提报的 Bug |
+| **1. 部署形态** | 独立 Electron 桌面端，参考 `stablyai/orca` 的架构 | 直接操作本地 Git Worktree、知识库和 CLI Agent |
+| **2. 工作项来源** | 本地新建、OrcaFlow 用户反馈，后续通过插件同步外部系统 | 维护端可将本机与共享目录中的反馈转为工作项 |
 | **3. 知识库载体** | 本地标准化 Markdown/结构化目录为主 + 插件化同步外部文档（语雀/飞书/云效知识库等） | Agent 直接读写本地文件最稳定且可 Git 追踪，同时保持团队文档同步 |
 | **4. 多 Agent 分发** | 一任务多子任务（跨仓库并行独立 Worktree）+ 按阶段切换专业 CLI Agent/角色 Prompt | 支持前后端/多微服务并行开发，不同环节使用最合适的模型与角色 |
 | **5. 流程自定义** | 底层标准 YAML 流程文件 + 工作台内可视化节点编辑器（双向同步） | 不同团队可自由裁剪阶段与发布方式，YAML 可通过 Git 在团队间共享版本 |
@@ -98,6 +98,48 @@ flowchart LR
 
 ---
 
+### 2.3 OrcaFlow 自身迭代与客户端更新
+
+侧栏常驻「意见反馈」与「版本更新」。客户端默认仅在本机保存反馈。需要多人收集时，成员和一台维护机在收集设置中选择同一受控共享目录。共享文件只包含随机编号、类型、标题、正文、版本和时间，目录读者可见原文。使用独立于代码仓和知识库的目录，并限制读写权限。此方案适用于可信内部团队。
+
+#### 反馈从提交到建单
+
+```mermaid
+flowchart LR
+    A["用户提交意见"] --> B["本机反馈文件"]
+    B -->|已配置共享目录| C["团队共享文件夹"]
+    B -->|本机是维护端| D["维护端读取并校验"]
+    C --> D
+    D --> E{"反馈编号已建单？"}
+    E -->|是| F["跳过"]
+    E -->|否| G{"满足 L3 启动条件？"}
+    G -->|否| H["写入知识库并建单，等待手动启动"]
+    G -->|是| I{"有空闲并发名额？"}
+    I -->|否| J["留待下次同步"]
+    I -->|是| K["写入知识库并建单，启动默认工作流"]
+    H -->|手动启动| L["工作流引擎"]
+    K --> L
+    L --> M["代码审核转人工"]
+```
+
+| 环节 | 当前实现 |
+| --- | --- |
+| 提交 | 本机生成 UUID，以临时文件写入后重命名为 `of-{UUID}.json`。已配置共享目录时再写一份共享文件。失败时保留本机原件，补发沿用原编号。 |
+| 同步 | 配置维护端后，保存设置、维护端提交反馈和「立即同步」都会触发读取。主进程还按 `scanner.intervalSec` 定时读取，默认 120 秒，最短 15 秒。关闭自动启动仍可收集建单。 |
+| 校验与去重 | 校验文件名、大小、编号、类型、时间及文本字段。维护端根据当前工作项中的 `feedback.id` 去重。同一条意见重新提交会产生新编号，重复同步同一编号会跳过。多台维护机各自保存状态，无法跨机去重。 |
+| 任务归属 | 问题反馈映射为 `prod_defect`，功能建议和体验改进映射为 `task`。工作项保留 `feedback.spaceId` 和仓库路径，使用绑定空间的知识库及默认工作流。切换当前空间不会改变任务归属。 |
+| 追踪 | `FB-` 工作项关联 `items/{id}/00-intake.md`。维护机可查看看板与流程轨迹。提交端的「我的反馈」显示本机记录与共享写入状态，尚未回传远端处理进度。 |
+
+#### 自动启动与人工审核
+
+维护端只在新建工作项时判断自动启动。须同时开启维护端自动迭代、全局 L3 和巡检，对应任务类型的认领策略为 `ai_auto`。分析、编码和审查均须选择已启用且配置了地址、模型和密钥的 API。默认工作流中必须有代码审核节点，且在任何部署或进入预上线池之前执行。
+
+条件不足时保留待启动工作项，之后切换到 L3 不会自动重跑。满足条件但并发已满时，反馈文件保留到下次同步再处理。反馈只能提供需求内容，执行目标与策略来自维护端。隔离工作树创建失败会停止本次编码。M2 的审查评分仍是占位值，反馈工作流到达代码审核节点时强制转人工。
+
+#### 客户端版本检查
+
+点击「版本更新」时，主进程以 `app.getVersion()` 为当前版本，查询 [ai-flow 的最新正式发布](https://github.com/nickyangnk/ai-flow/releases/latest)。按主、次、修订号逐段比较，支持 `v0.10.0` 和 `0.10.0`。草稿、预发布、标签无法解析和网络失败均显示无法确认版本。用户可前往项目发布页手动下载。业务上线计划、客户端安装包发布和本地安装是独立操作。
+
 ## 三、技术架构与基于 Orca 的改造清单
 
 ### 3.1 总体分层架构
@@ -115,7 +157,9 @@ flowchart TB
         M2["Domain Services (WorkItem / SubTask / Release / Approval)"]
         M3["Knowledge Sync Service (本地 .kb 目录管理 + 外部同步)"]
         M4["Plugin Host (WorkItem / Deploy / Knowledge 适配器管理)"]
-        M5["SQLite Store (better-sqlite3 + Drizzle ORM)"]
+        M5["LocalStateStore · settings / spaces / runtime JSON"]
+        M6["FeedbackService · 收集与任务派发"]
+        M7["客户端版本检查"]
     end
 
     subgraph Exec["Orca 执行内核 (复用增强)"]
@@ -132,7 +176,11 @@ flowchart TB
 
     Renderer <-->|Electron IPC / Event Stream| Main
     Main --> Exec
-    Main --> M5
+    M1 --> M5
+    M6 --> M5
+    M6 --> M1
+    M6 <--> F["本机反馈文件 / 可选共享目录"]
+    M7 --> GH["GitHub Releases"]
     M4 <--> External
     M3 <--> X3
 ```
@@ -145,7 +193,7 @@ flowchart TB
 | **CLI Agent 会话层 (`node-pty`)** | **直接复用 + 封装** | 复用对 Claude Code / Codex / OpenCode / Gemini CLI 的进程管理；新增**结构化任务协议**（通过约定目录 `.orca-run/{runId}/output.json` 与标准退出码判断阶段完成，避免纯靠解析终端文本） |
 | **Diff Viewer & 终端 UI** | **直接复用** | 将 Orca 的右侧 Diff 查看器与中间 xterm 终端组件抽离为独立 React 组件，分别嵌入「待办审批-代码审核」和「详情页-Agent 终端 Tab」 |
 | **主导航与侧边栏** | **重构替换** | 将原「仓库列表优先」的一级导航重构为「团队空间 + 五大工作台视图」；原仓库/Worktree 面板降级为工作区设置与子任务底层视图 |
-| **本地数据库层** | **全新新增** | 引入本地 `SQLite`（推荐 `better-sqlite3` + `Drizzle ORM`），持久化工作项、子任务、流程实例、节点执行记录、审批意见、缺陷回环与上线计划，应用重启后可无缝恢复挂起的流程 |
+| **本地存储层** | **已实现** | `LocalStateStore` 将设置、空间和运行状态分别写入 JSON 文件，每个文件先写临时文件再重命名。重启后将中断的运行实例挂起，供人工继续。 |
 | **Workflow Engine** | **全新新增** | 实现事件驱动的状态机/DAG 引擎，支持 YAML 解析校验、节点异步调度、HumanGate 持久化挂起、条件回环计数与熔断 |
 | **Plugin Adapter 层** | **全新新增** | 定义 `WorkItemSyncAdapter`、`DeployAdapter`、`KnowledgeSyncAdapter` 三套标准 TypeScript 接口，首期内置阿里云效、Git/Webhook/Shell 与 MCP 同步实现 |
 
@@ -153,7 +201,9 @@ flowchart TB
 
 ## 四、核心数据模型与本地知识库规范
 
-### 4.1 SQLite 核心实体关系（ER 图）
+### 4.1 核心实体关系（逻辑模型）
+
+下图表示业务关系。实际存储采用分表 JSON、逐条反馈文件和本地知识库。反馈与工作项通过 UUID 关联，建单后才可能生成流程实例。
 
 ```mermaid
 erDiagram
@@ -161,7 +211,8 @@ erDiagram
     TEAM_SPACE ||--o{ WORK_ITEM : contains
     TEAM_SPACE ||--o{ RELEASE_PLAN : manages
     WORKFLOW_DEF ||--o{ WORKFLOW_RUN : instantiates
-    WORK_ITEM ||--|| WORKFLOW_RUN : tracked_by
+    FEEDBACK_REPORT |o--o| WORK_ITEM : creates
+    WORK_ITEM ||--o| WORKFLOW_RUN : tracked_by
     WORK_ITEM ||--o{ SUB_TASK : splits_into
     WORK_ITEM ||--o{ DEFECT_RECORD : has
     WORKFLOW_RUN ||--o{ NODE_EXECUTION : records
@@ -176,12 +227,21 @@ erDiagram
         json repo_configs
         json plugin_configs
     }
+    FEEDBACK_REPORT {
+        string id PK
+        string category
+        string title
+        string description
+        string version
+        string createdAt
+    }
     WORK_ITEM {
         string id PK
         string space_id FK
         string type "task|prod_defect|ticket"
         string title
-        string source "local|yunxiao|gitlab|jira"
+        string source "手动新建、OrcaFlow 用户反馈或外部来源"
+        string feedback_id FK "对应 feedback.id"
         string external_id
         string current_stage
         string env_status "none|dev|test|staging|ready_prod|prod"
@@ -504,14 +564,8 @@ export interface KnowledgeSyncAdapter {
 
 ## 八、分阶段落地路线图
 
-- **Phase 0（下一步）：高保真交互原型设计**
-  - 输出可交互的高保真工作台原型，完整覆盖「待我审批（3 个核心卡点）」「工作项全景看板」「单任务流水线追踪」「预上线池与上线计划」「可视化流程编排器」五大核心界面，直观验证操作体验后再写正式代码。
-- **Phase 1（MVP 闭环）：基于 Orca 搭建工作台骨架**
-  - Fork `stablyai/orca`，引入 SQLite + 本地 `.kb/` 目录。
-  - 实现工作项看板（本地创建）、固定核心 3 个人工卡点、多仓库 Worktree 并行编码、Diff 审查打回，以及 Webhook/Shell 发布适配器。
-- **Phase 2（自定义引擎与自愈闭环）**
-  - 落地双向同步的 Workflow YAML 引擎 + React Flow 可视化编辑器。
-  - 打通开发验证失败归因（LLM API）与测试 Bug 自动分析回环 + 熔断机制。
-- **Phase 3（生态集成与跨团队规模化）**
-  - 上线 **阿里云效（Projex / Flow / 知识库）**、GitLab CI、飞书/语雀同步插件。
-  - 完善预上线池、批次/单任务《上线计划表》自动生成与生产打 Tag 发布闭环。
+- **已完成 · 原型、M1 与 M2**　独立桌面工作台、分表 JSON、交互终端、工作流状态机、反馈建单与版本检查。
+- **M3**　读取真实代码仓与知识库，生成需求、方案和多仓库拆分结果，验证知识库冲突处理。
+- **M4**　实现多仓库隔离编码、真实测试与独立审查，验证反馈任务的人工接管和审查规则。
+- **M5 与 M6**　完成多环境验证、失败归因与修复、预上线计划和生产发布校验。
+- **M7**　对接云效、GitLab、Jenkins 和腾讯文档，落地 Windows 安装包分发与更新，评估集中反馈服务和跨设备状态回传。

@@ -133,6 +133,18 @@ export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationRe
     }
   }
 
+  // M2 uses placeholder scores. Never let those authorize a self-update.
+  if (workItem.feedback && node.policyKey === 'code_review') {
+    return {
+      effectiveMode: 'human',
+      allowAutoPass: false,
+      gateKind: 'code_review',
+      stopType: 'guardrail',
+      stopTag: 'OrcaFlow 自身迭代',
+      stopReason: '独立代码审查尚未接通，请人工核对反馈、代码变更和测试结果。'
+    }
+  }
+
   // Policy Mode routing
   if (effectiveMode === 'human') {
     return {

@@ -9,6 +9,11 @@ import type {
   DesktopGuiLeaseStatus,
   DiffFile,
   EngineRunLogEvent,
+  FeedbackInput,
+  FeedbackReport,
+  FeedbackSettings,
+  FeedbackSync,
+  ReleaseCheck,
   GuardrailsConfig,
   LlmApiProvider,
   PtyDataEvent,
@@ -24,6 +29,23 @@ import type {
 } from '../shared/types'
 
 const orcaFlowApi = {
+  feedback: {
+    submit: (input: FeedbackInput): Promise<{ id: string; warning?: string }> => ipcRenderer.invoke('feedback:submit', input),
+    history: (): Promise<Array<FeedbackReport & { delivered: boolean }>> => ipcRenderer.invoke('feedback:history'),
+    resend: (id: string): Promise<void> => ipcRenderer.invoke('feedback:resend', id),
+    configure: (config: FeedbackSettings): Promise<void> => ipcRenderer.invoke('feedback:configure', config),
+    sync: (): Promise<FeedbackSync> => ipcRenderer.invoke('feedback:sync'),
+    onSynced: (cb: (result: FeedbackSync) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, result: FeedbackSync) => cb(result)
+      ipcRenderer.on('feedback:synced', listener)
+      return () => { ipcRenderer.removeListener('feedback:synced', listener) }
+    }
+  },
+  workbench: {
+    version: (): Promise<string> => ipcRenderer.invoke('workbench:version'),
+    checkUpdate: (): Promise<ReleaseCheck> => ipcRenderer.invoke('workbench:update'),
+    openReleases: (): Promise<void> => ipcRenderer.invoke('workbench:releases')
+  },
   engine: {
     start: (
       workItemId: string,

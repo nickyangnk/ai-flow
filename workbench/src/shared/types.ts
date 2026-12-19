@@ -130,7 +130,38 @@ export interface AttachmentImage {
   dataUrl?: string
 }
 
+export interface FeedbackInput {
+  category: '问题反馈' | '功能建议' | '体验改进'
+  title: string
+  description: string
+}
+
+export interface FeedbackReport extends FeedbackInput {
+  id: string
+  version: string
+  createdAt: string
+}
+
+export interface FeedbackSettings {
+  sharedDir: string
+  receiver?: { spaceId: string; repoPath: string; autoStart: boolean }
+}
+
+export interface FeedbackSync {
+  imported: number
+  started: number
+  warning?: string
+}
+
+export interface ReleaseCheck {
+  status: 'available' | 'current' | 'unavailable'
+  version?: string
+  notes?: string
+  message?: string
+}
+
 export interface WorkItem {
+  feedback?: { id: string; spaceId: string }
   id: string
   type: WorkItemType
   source: string
@@ -411,6 +442,7 @@ export interface EngineRunLogEvent {
 }
 
 export interface WorkbenchState {
+  feedbackSettings?: FeedbackSettings
   isDemoData?: boolean
   spaceId: string
   spaces: Record<string, TeamSpace>

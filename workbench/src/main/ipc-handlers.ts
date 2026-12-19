@@ -1,8 +1,12 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { FeedbackService } from './services/feedback'
+import { checkWorkbenchUpdate, releasesPage } from './services/workbench-update'
 import type {
   AttachmentImage,
+  FeedbackInput,
+  FeedbackSettings,
   CliAgentProfile,
   GuardrailsConfig,
   LlmApiProvider,
@@ -51,6 +55,46 @@ export function registerIpcHandlers(
   engine: WorkflowEngine,
   getMainWindow: () => BrowserWindow | null
 ): void {
+  const feedback = new FeedbackService(store, engine, state => {
+    getMainWindow()?.webContents.send('engine:stateChanged', state)
+  }, app.getVersion())
+  ipcMain.handle('feedback:submit', (_e, input: FeedbackInput) => feedback.submit(input))
+  ipcMain.handle('feedback:history', () => feedback.history())
+  ipcMain.handle('feedback:resend', (_e, id: string) => feedback.resend(id))
+  ipcMain.handle('feedback:configure', (_e, config: FeedbackSettings) => feedback.configure(config))
+  ipcMain.handle('feedback:sync', () => feedback.sync())
+  // Poll in the main process so a minimized renderer cannot throttle intake.
+  let timer: NodeJS.Timeout
+  let stopping = false
+  function scheduleFeedback(): void {
+    if (stopping) return
+    const interval = Math.max(15, store.load().scanner.intervalSec || 120)
+    timer = setTimeout(async () => {
+      try {
+        if (!store.load().feedbackSettings?.receiver) return
+        const result = await feedback.sync()
+        if (result.imported) getMainWindow()?.webContents.send('feedback:synced', result)
+      } catch (error) {
+        console.error('[OrcaFlow] Feedback sync failed:', error)
+      } finally {
+        scheduleFeedback()
+      }
+    }, interval * 1000)
+  }
+  scheduleFeedback()
+  app.once('before-quit', () => {
+    stopping = true
+    clearTimeout(timer)
+  })
+
+  ipcMain.handle('workbench:version', () => app.getVersion())
+  let checking: ReturnType<typeof checkWorkbenchUpdate> | undefined
+  ipcMain.handle('workbench:update', () => {
+    checking ??= checkWorkbenchUpdate(app.getVersion()).finally(() => { checking = undefined })
+    return checking
+  })
+  ipcMain.handle('workbench:releases', () => shell.openExternal(releasesPage))
+
   // Real Workflow DAG State-Machine Engine IPC
   ipcMain.handle('engine:start', async (_e, workItemId: string, workflowKey?: string) =>
     engine.startRun(workItemId, workflowKey)

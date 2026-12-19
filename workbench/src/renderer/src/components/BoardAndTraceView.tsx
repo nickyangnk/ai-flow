@@ -28,7 +28,7 @@ export function BoardView({ state, onOpenTrace, onJumpToApproval }: BoardViewPro
     const isEsc = app?.gateKind === 'escalated' || it.retryCount >= state.guardrails.maxAutoRetries
     if (statusFilter === 'waiting_human' && !app) return false
     if (statusFilter === 'escalated' && !isEsc) return false
-    if (statusFilter === 'running' && (app || it.stageIdx >= 8)) return false
+    if (statusFilter === 'running' && (app || it.stageIdx >= 8 || (it.feedback && state.workflowRuns[it.id]?.status !== 'running'))) return false
     if (q && !(it.id + ' ' + it.title + ' ' + it.subtasks.map((s) => s.repo).join(' ')).toLowerCase().includes(q)) {
       return false
     }
@@ -154,6 +154,8 @@ export function BoardView({ state, onOpenTrace, onJumpToApproval }: BoardViewPro
                               </span>
                             ) : app ? (
                               <span className="px-1.5 py-0.5 rounded border tint-error">待{app.gateLabel}</span>
+                            ) : it.feedback && !state.workflowRuns[it.id] ? (
+                              <span className="px-1.5 py-0.5 rounded border tint-muted">反馈 · 待启动</span>
                             ) : it.stageIdx >= 8 ? (
                               <span className="px-1.5 py-0.5 rounded border tint-success">
                                 {it.stageIdx === 9 ? '已上线' : '待发布'}
@@ -218,7 +220,7 @@ export function BoardView({ state, onOpenTrace, onJumpToApproval }: BoardViewPro
                       <td className="p-3 mono text-[var(--muted-foreground)]">
                         {it.subtasks.map((s) => s.repo).join(', ')}
                       </td>
-                      <td className="p-3">{PIPELINE_STAGES[it.stageIdx]?.name}</td>
+                      <td className="p-3">{it.feedback && !state.workflowRuns[it.id] ? '反馈 · 待启动' : PIPELINE_STAGES[it.stageIdx]?.name}</td>
                       <td className="p-3">
                         {app ? (
                           <span className="px-2 py-0.5 rounded border tint-error">{app.stopTag}</span>
@@ -341,6 +343,7 @@ export function TraceView(props: TraceViewProps): React.JSX.Element {
             ← 返回{props.backLabel}
           </button>
           <span className="mono font-semibold text-sm">{it.id}</span>
+          {it.feedback && <span className="rounded border tint-primary px-2 py-0.5">{it.source}</span>}
           <span className="font-medium">{it.title}</span>
           {it.retryCount > 0 && (
             <span className={`px-2 py-0.5 rounded border ${isEsc ? 'tint-error' : 'tint-warning'}`}>

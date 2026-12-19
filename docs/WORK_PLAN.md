@@ -1,10 +1,10 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **用途**：本文件是 `ai-flow`（OrcaFlow）项目的权威进度与后续施工清单。**开启任何新对话时，只需让 Agent 先阅读本文件与 `docs/product_and_architecture_design.md`，即可零上下文丢失地从下一个里程碑（当前待开始：M3）继续开发。**
+> **2026-12-18 更新**　M1、M2 及意见反馈与版本检查已完成。下一里程碑为 M3。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3 节。
 >
-> - **本地项目路径**：`C:\Users\yang\.gemini\antigravity\scratch\ai-flow`
+> - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
-> - **核心应用目录**：`C:\Users\yang\.gemini\antigravity\scratch\ai-flow\workbench`
+> - [工作台源码](../workbench/src/)
 > - **设计基线文档**：`docs/product_and_architecture_design.md`
 > - **高保真交互原型**：`docs/orca_workbench_prototype.html`
 > - **上游参考源码**：`orca/`（`stablyai/orca` commit `0b4f4286`，仅作架构/终端方案参考，不直接修改）
@@ -13,12 +13,13 @@
 
 ## 一、已锁定的产品与技术决策（新对话必须严格遵守）
 
-1. **工程路线**：继续基于干净独立的 `workbench/`（Electron 34 + electron-vite + React 19 + TypeScript + Tailwind CSS 4）演进，吸收 `orca/` 的多 Agent 注册表与 PTY 交互终端架构，**不要直接魔改 `orca/`**（`orca/` 强锁 Node 24 与 50+ 静态守卫，本机环境为 Windows + Node `v22.12.0`）。
+1. **工程路线**：继续基于干净独立的 `workbench/`（Electron 34 + electron-vite + React 19 + TypeScript + Tailwind CSS 4）演进，吸收 `orca/` 的多 Agent 注册表与 PTY 交互终端架构，**不要直接魔改 `orca/`**（`orca/` 强锁 Node 24 与 50+ 静态守卫，工作台要求 Node.js 20 或以上）。
 2. **本地存储（方案 A）**：采用 **轻量分表 JSON + 原子写（`.tmp` → `rename`）**，零 C++ 原生编译依赖。
    - `{userData}/data/settings.json`：AI 执行引擎策略、LLM API Provider、CLI Agent 配置、插件配置、6×3 权责矩阵与硬红线；
    - `{userData}/data/spaces.json`：团队空间、本地 Git 仓库绑定、工作流定义；
    - `{userData}/data/runtime.json`：进行中工作项、`workflowRuns` 状态机断点、待审批队列、预上线池、发布计划、`.kb/` 回滚快照；
-   - `{userData}/runs/{runId}/`：每步 AI 执行的 `context.json` / `result.json` / `feedback.json`；
+   - `{userData}/feedback/of-{UUID}.json` 保存本机提交的产品意见和共享写入标记。`settings.json` 中的 `feedbackSettings` 保存共享目录与维护端配置。
+   - `{userData}/runs/{runId}/` 记录 AI 执行上下文和结果，其中的 `feedback.json` 用于审批打回，与产品意见分开。
    - `{userData}/attachments/`：终端与审批框粘贴/拖入的截图 PNG（自动加入 `--add-dir`，不污染 Git 工作区）。
 3. **AI 执行引擎（设置中自由切换）**：
    - 支持 **直连 LLM API**（OpenAI 兼容 / Anthropic）与 **本地 CLI Agent** 自由切换，并按「默认编码与修复」「需求/方案分析与知识库冲突」「编审分离独立审查」3 个场景独立配置；
@@ -35,7 +36,7 @@
    - 真桌面 GUI 操控通过全局互斥锁 `DesktopGuiLeaseManager`（容量 = 1，已在 M2 实现）防抢键鼠，L3 暂不优先展开。
 6. **开发与验证规范**：
    - 每次改动后必须通过 `pnpm --dir workbench run typecheck`、`pnpm --dir workbench run test`、`pnpm --dir workbench run build`；
-   - 启动桌面窗口需在用户自己的 Windows 桌面双击 `workbench/start-dev.bat` 或运行 `cd workbench && pnpm dev`（Agent 终端运行在非交互式桌面会话中，直接拉起的 GUI 窗口用户看不到）。
+   - Windows 可双击 `workbench/start-dev.bat` 或运行 `pnpm --dir workbench dev`。本次环境下 Electron 从项目原路径启动时异常退出，使用临时英文目录中的同版本 Electron 并指定 `ELECTRON_EXEC_PATH` 后成功启动。此设置仅对本次进程生效。
 
 ---
 
@@ -44,10 +45,27 @@
 | 里程碑 | 状态 | 关键提交 | 已落地核心能力 |
 | :--- | :--- | :--- | :--- |
 | **Phase 0 / MVP 骨架** | ✅ 已完成 | `7fba7053` | 六大主视图 UI、真实 Git Worktree/Diff/Tag、`.kb/` 读写与回滚、双向 YAML 工作流、本地 Shell/Webhook 发布 |
-| **M1：去 Demo 化、方案 A 底座、AI 引擎设置、多源 Agent 探测与 Orca 交互终端** | ✅ 已完成 | `9ec9fbdf` → `0c38974a` | 1. 方案 A 分表 JSON（`settings/spaces/runtime`）与干净默认工作区（支持按需导入/清空示例数据）<br>2. 「系统设置」页：AI 引擎 API/CLI 分场景切换、LLM API 真实连通性测试、团队空间与 Codeup/GitLab 仓库 CRUD（自动识别远端与分支）<br>3. 零硬编码 Agent 自动发现（[agent-discovery.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/services/agent-discovery.ts)）：本机已实测识别 `DeepSeek Harness (dsh 0.2.2-rc.1)`、`WorkBuddy/CodeBuddy (2.94.2)`、`Antigravity 桌面端 (2.35.2)` 及 `Claude Code` 残留诊断<br>4. Orca 式 10 款 Agent 声明式注册表 + 内嵌 `@xterm/xterm` & `@lydell/node-pty` 真 ConPTY 交互终端（支持 `Ctrl+V` 贴图、拖图、智能复制与 `dsh` 交互 Shell 兜底）<br>5. 「待我处理」审批栏 & 「+ 新建工作项」支持连续 `Ctrl+V` 粘贴多张图片、拖图、多选上传与缩略图预览 |
-| **M2：真正的 Workflow DAG 状态机引擎** | ✅ 已完成 | `b1464ce4` | 1. 6×3 权责矩阵 + 硬红线评估器（[policy-evaluator.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/policy-evaluator.ts)）<br>2. 并发 `WorkerPool` + 全局桌面 GUI 互斥锁 `DesktopGuiLeaseManager`（[resource-coordinator.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/resource-coordinator.ts)）<br>3. 统一 AI 执行器与 `.orca-run` `context.json`/`result.json` 交接协议（[ai-executor.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/ai-executor.ts)）<br>4. 事件驱动状态机（[workflow-engine.ts](file:///C:/Users/yang/.gemini/antigravity/scratch/ai-flow/workbench/src/main/engine/workflow-engine.ts)）：按 `.workflow.yaml` 推进、挂起、带反馈与附图打回、熔断、应用重启自动恢复（`recoverRunsOnBoot`）<br>5. 详情页新增「状态机轨迹」Tab 与启动/暂停/重试控制；单元测试 **22/22 全通过** |
+| **M1：去 Demo 化、方案 A 底座、AI 引擎设置、多源 Agent 探测与 Orca 交互终端** | ✅ 已完成 | `9ec9fbdf` → `0c38974a` | 1. 方案 A 分表 JSON（`settings/spaces/runtime`）与干净默认工作区（支持按需导入/清空示例数据）<br>2. 「系统设置」页：AI 引擎 API/CLI 分场景切换、LLM API 真实连通性测试、团队空间与 Codeup/GitLab 仓库 CRUD（自动识别远端与分支）<br>3. 零硬编码 Agent 自动发现（[agent-discovery.ts](../workbench/src/main/services/agent-discovery.ts)）：本机已实测识别 `DeepSeek Harness (dsh 0.2.2-rc.1)`、`WorkBuddy/CodeBuddy (2.94.2)`、`Antigravity 桌面端 (2.35.2)` 及 `Claude Code` 残留诊断<br>4. Orca 式 10 款 Agent 声明式注册表 + 内嵌 `@xterm/xterm` & `@lydell/node-pty` 真 ConPTY 交互终端（支持 `Ctrl+V` 贴图、拖图、智能复制与 `dsh` 交互 Shell 兜底）<br>5. 「待我处理」审批栏 & 「+ 新建工作项」支持连续 `Ctrl+V` 粘贴多张图片、拖图、多选上传与缩略图预览 |
+| **M2：真正的 Workflow DAG 状态机引擎** | ✅ 已完成 | `b1464ce4` | 1. 6×3 权责矩阵 + 硬红线评估器（[policy-evaluator.ts](../workbench/src/main/engine/policy-evaluator.ts)）<br>2. 并发 `WorkerPool` + 全局桌面 GUI 互斥锁 `DesktopGuiLeaseManager`（[resource-coordinator.ts](../workbench/src/main/engine/resource-coordinator.ts)）<br>3. 统一 AI 执行器与 `.orca-run` `context.json`/`result.json` 交接协议（[ai-executor.ts](../workbench/src/main/engine/ai-executor.ts)）<br>4. 事件驱动状态机（[workflow-engine.ts](../workbench/src/main/engine/workflow-engine.ts)）：按 `.workflow.yaml` 推进、挂起、带反馈与附图打回、熔断、应用重启自动恢复（`recoverRunsOnBoot`）<br>5. 详情页新增「状态机轨迹」Tab 与启动/暂停/重试控制；M2 交付时通过 22 项测试，最新结果见下方验证记录 |
 
 ---
+
+### M2 补充 · OrcaFlow 意见反馈与版本更新
+
+- [x] 侧栏「意见反馈」支持问题、功能建议、体验改进。本机记录位于 `{userData}/feedback/`，按随机编号单独保存。未选择共享目录时不会外发，离线时可以从「我的反馈」手动补发。
+- [x] 团队成员在「意见反馈 → 收集设置」选择同一个可信共享目录。只在一台维护机的正式空间绑定 `ai-flow` Git 根目录（包含 `workbench/package.json`），再在「收集设置」中选为维护端仓库。保存设置会立即读取已有反馈，之后应用运行期间按巡检间隔读取。按反馈编号在维护机去重，建单写入 `runtime.json` 与对应空间的 `items/{id}/00-intake.md`。
+- [x] 未配置维护端时只记录反馈。维护端默认只建单。自动启动需勾选维护端 L3 开关、选择全局 L3、启用巡检和自动认领、配置分析/编码/审查 API，并在默认流程部署前设置代码审核。已建未启动的任务在全景看板手动启动。M4 完成前反馈代码审核固定转人工。
+- [x] 「版本更新」按需比较 `app.getVersion()` 和项目 GitHub Releases 的正式版本，展示更新说明并跳转发布页。尚无可访问版本时明确提示。
+
+**验证记录（2026-12-18）**
+
+| 范围 | 结果 |
+| --- | --- |
+| 类型、测试、构建 | `typecheck`、`test`、`build` 均通过。共 32 项测试，含 [10 项新增用例](../workbench/src/main/services/__tests__/feedback.test.ts)。 |
+| 反馈与工作流 | 通过独立临时用户目录验证多人收集、离线补发、重启去重和知识库写入。精简工作流验证 L3 启动后在代码审核暂停，未调用付费模型或执行部署。 |
+| 桌面端 | 已检查提交表单、收集设置和版本弹窗。当前版本为 `0.1.0`，当次查询未找到可访问的正式发布。 |
+
+**后续开发入口**　[侧栏与弹窗](../workbench/src/renderer/src/components/WorkbenchTools.tsx) · [反馈收集与建单](../workbench/src/main/services/feedback.ts) · [主进程巡检](../workbench/src/main/ipc-handlers.ts) · [客户端版本检查](../workbench/src/main/services/workbench-update.ts)
 
 ## 三、待执行工作计划（M3 → M7）
 
@@ -75,6 +93,7 @@
   - [ ] **M4.3 真实编审分离（Heterogeneous AI Reviewer）**：在 `code_review` 节点真正调用「设置 → 独立审查引擎」（校验与编码引擎异构），喂入真实 `git diff HEAD` + 单测报告 + 需求/方案文档，要求返回结构化 JSON `{ decision, scores: { req, arch, test, safety }, summary, riskFlags, inlineFindings: [{ repo, file, line, severity, comment }] }`，彻底替代 M2 里的固定 92 分占位。
   - [ ] **M4.4 人工 Diff 行级批注打包打回 + 自动 Commit/Push**：人工在「待我处理 - 代码审核」添加的行级批注，点击「打回修改」时自动汇总进 `feedback.json` 精准喂给对应仓库的编码 Agent 重改；点击「审核通过」后自动在各 Worktree 执行 `git add` & `git commit`（可配置是否自动 `git push`）。
   - [ ] **M4.5 Autopilot 中控台去假推演**：移除前端 `setTimeout` 模拟推演，直接映射真实的 `state.workflowRuns` 实时进度、真实紧急刹车（调 `engine.pause`）与真实事后撤回（`git reset` / 移出未发布上线计划）。
+  - [ ] **M4.6 OrcaFlow 自身迭代验收**　用一条真实反馈验证隔离编码、测试和独立审查。确认低置信度、高风险改动和知识库冲突都会暂停，再评估是否允许反馈任务自动通过代码审核。
 - **验收标准**：在真实本地 Git 仓库跑通一个小型真实需求：自动建 Worktree → 真实 Agent 改代码并跑单测 → 独立审查引擎产出真实 4 维评分与行级批注 → 在工作台审真实 Diff 并验证「打回二改」与「审核通过自动提交」。
 
 ---
@@ -117,6 +136,8 @@
   - [ ] **M7.4 知识库同步适配器**：实现本地 `.kb/` 自动 `git commit & push`（同步到 Codeup / 自建 GitLab 共享知识库）、阿里云效知识库与腾讯文档联动。
   - [ ] **M7.5 后台巡检扫描器（`Autonomous Scanner Daemon`）**：主进程定时按 `pollIntervalSec` 轮询已连接工作项源 + 去重入库 + 并发上限控制（L1 入待认领列表，L2 自动触发流程）。
   - [ ] **M7.6 Windows 安装包打包（`electron-builder`）**：配置 NSIS `.exe` 安装包与绿色免安装版，确保双击即可运行，补齐端到端回归测试。
+  - [ ] **M7.7 客户端更新**　发布与应用版本匹配的正式安装包，验证签名、安装失败恢复和版本回滚。
+  - [ ] **M7.8 多用户反馈服务**　评估带身份认证的集中收集与跨设备状态回传，沿用反馈编号去重，避免多台维护机重复建单。
 - **验收标准**：成功打包产出 Windows 可运行 `.exe`；真实打通「阿里云效 Projex（含腾讯文档需求链接）→ Codeup/GitLab Worktree 编码 → 阿里云效 Flow / 自建 Jenkins 发布」完整闭环。
 
 ---
@@ -126,5 +147,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读 C:\Users\yang\.gemini\antigravity\scratch\ai-flow\docs\WORK_PLAN.md 和 docs\product_and_architecture_design.md，了解 OrcaFlow 项目的当前进度与已锁定决策。现在请按工作计划开始执行 M3（或指定里程碑），每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读仓库内的 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M1、M2 和反馈建单入口已完成。请按计划执行 M3，确保反馈工作项也能使用绑定空间的代码仓和知识库。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

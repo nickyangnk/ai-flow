@@ -31,6 +31,7 @@ import { PluginsView } from './components/PluginsView'
 import { ReleaseView } from './components/ReleaseView'
 import { SettingsView } from './components/SettingsView'
 import { StudioView } from './components/StudioView'
+import { WorkbenchTools } from './components/WorkbenchTools'
 
 type MainView = 'autopilot' | 'inbox' | 'board' | 'release' | 'studio' | 'plugins' | 'settings' | 'trace'
 
@@ -1698,7 +1699,7 @@ export function App(): React.JSX.Element {
       {/* Main Layout */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Left Sidebar */}
-        <aside className="w-52 shrink-0 border-r border-[var(--border)] bg-[var(--sidebar)] flex flex-col justify-between p-3 select-none">
+        <aside className="w-52 shrink-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--sidebar)] flex flex-col justify-between p-3 select-none">
           <nav className="space-y-1 text-xs">
             {navItems.map((item) => {
               const active = view === item.k || (view === 'trace' && prevView === item.k)
@@ -1764,6 +1765,7 @@ export function App(): React.JSX.Element {
                 {detectedAgents.filter((a) => a.runnable ?? a.installed).length}/{state.agentProfiles.length}
               </span>
             </button>
+            <WorkbenchTools state={state} openTrace={openTrace} showToast={showToast} />
           </div>
         </aside>
 
