@@ -68,6 +68,7 @@ const orcaFlowApi = {
     retry: (workItemId: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('engine:retry', workItemId),
     pause: (workItemId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('engine:pause', workItemId),
+    withdraw: (workItemId: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('engine:withdraw', workItemId),
     guiLeaseStatus: (): Promise<DesktopGuiLeaseStatus> => ipcRenderer.invoke('engine:guiLeaseStatus'),
     releaseGuiLease: (runId?: string): Promise<DesktopGuiLeaseStatus> =>
       ipcRenderer.invoke('engine:releaseGuiLease', runId),

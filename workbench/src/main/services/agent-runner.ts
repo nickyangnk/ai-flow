@@ -436,8 +436,10 @@ export async function liveTestCliAgent(
 
 export async function runWorktreeCommand(
   cwd: string,
-  command: string
+  command: string,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; stdout: string; stderr: string; exitCode: number }> {
+  signal?.throwIfAborted()
   return new Promise((resolve) => {
     const child = spawn(command, {
       cwd,
@@ -445,18 +447,21 @@ export async function runWorktreeCommand(
       windowsHide: true,
       env: { ...process.env }
     })
+    const cancel = () => {
+      if (child.pid && process.platform === 'win32') {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+      } else child.kill('SIGTERM')
+    }
+    signal?.addEventListener('abort', cancel)
     let stdout = ''
     let stderr = ''
-    child.stdout?.on('data', (d: Buffer) => {
-      stdout += d.toString('utf8')
-    })
-    child.stderr?.on('data', (d: Buffer) => {
-      stderr += d.toString('utf8')
-    })
+    child.stdout?.setEncoding('utf8').on('data', (d: string) => { stdout += d })
+    child.stderr?.setEncoding('utf8').on('data', (d: string) => { stderr += d })
     child.on('error', (err) => {
       resolve({ ok: false, stdout, stderr: err.message, exitCode: -1 })
     })
     child.on('close', (code) => {
+      signal?.removeEventListener('abort', cancel)
       resolve({ ok: code === 0, stdout, stderr, exitCode: code ?? -1 })
     })
   })

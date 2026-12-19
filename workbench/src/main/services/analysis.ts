@@ -118,7 +118,8 @@ export function prepareSolution(item: WorkItem, space: TeamSpace, agent: string)
 }
 
 export function writeBranchPlan(item: WorkItem, space: TeamSpace): void {
-  if (!item.subtasksPlan) return
+  if (!item.subtasksPlan && !item.subtasks.some(s => s.baseCommit)) return
   writeKbFile(space.kbPath, 'items/' + item.id + '/03-branches.json',
-    JSON.stringify({ workItemId: item.id, subtasks: item.subtasks }, null, 2))
+    JSON.stringify({ workItemId: item.id, subtasks: item.subtasks.map(({ files, testResult, ...s }) =>
+      ({ ...s, testLog: testResult?.log })) }, null, 2))
 }

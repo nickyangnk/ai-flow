@@ -24,7 +24,8 @@ afterEach(() => {
 })
 
 function gitRepo(name: string): RepoConfig {
-  const localPath = temp()
+  const localPath = join(temp(), 'repo')
+  mkdirSync(localPath)
   execFileSync('git', ['init', '-q'], { cwd: localPath })
   writeFileSync(join(localPath, 'package.json'), JSON.stringify({ name, scripts: { test: 'vitest' }, token: 'never-send' }))
   mkdirSync(join(localPath, 'src'))
@@ -201,15 +202,16 @@ describe('M3 workflow and local KB', () => {
     expect(gate().gateKind).toBe('requirement_confirm')
   })
 
-  it('stops before coding a partial multi-repo plan', async () => {
+  it('reports unavailable Git checkouts instead of coding in the original directories', async () => {
     const { state, engine, prompts, read, run, waitFor } = setup({ ...answer, kbConflict: null })
     const nodes = state.workflows['default-rd'].nodes
     nodes.push({ ...nodes[1], id: 'coding', adapter: 'git_worktree' })
     state.policyMatrix = PRESET_MATRICES.L3
     await engine.startRun(id)
-    await waitFor('paused_human')
+    await waitFor('failed')
     expect(prompts).toHaveLength(1)
-    expect(run().lastError).toContain('多仓方案已保存')
+    expect(run().lastError).toContain('web')
+    expect(run().lastError).toContain('api')
     expect(JSON.parse(read(folder + '03-branches.json')).subtasks).toMatchObject([
       { branch: 'feat/task-m3-web' }, { branch: 'feat/task-m3-api' }
     ])

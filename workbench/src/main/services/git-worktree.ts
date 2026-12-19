@@ -1,15 +1,19 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { DiffFile, DiffLine, RepoRemoteType } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
 
-async function runGit(cwd: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+export async function runGit(cwd: string, args: string[], index?: string): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
     maxBuffer: 10 * 1024 * 1024,
+    timeout: 120000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
     windowsHide: true
   })
 }
@@ -52,6 +56,25 @@ export async function verifyGitRepo(repoPath: string): Promise<{
   }
 }
 
+export async function assertCheckout(repo: string, cwd: string, branch: string): Promise<void> {
+  // Windows TEMP may use a DOS short name while Git returns a long path.
+  const sameDir = (a: string, b: string) => {
+    const left = statSync(a, { bigint: true })
+    const right = statSync(b, { bigint: true })
+    return left.dev === right.dev && left.ino === right.ino
+  }
+  const [bound, active, ref] = await Promise.all([
+    runGit(repo, ['rev-parse', '--show-toplevel', '--git-common-dir']),
+    runGit(cwd, ['rev-parse', '--show-toplevel', '--git-common-dir']),
+    runGit(cwd, ['symbolic-ref', '--short', 'HEAD'])
+  ])
+  const [root, gitDir] = bound.stdout.trim().split(/\r?\n/)
+  const [top, common] = active.stdout.trim().split(/\r?\n/)
+  if (!sameDir(root, repo) || !sameDir(top, cwd) || sameDir(top, root)) throw new Error('需要独立的 Git 工作树根目录')
+  if (!sameDir(resolve(repo, gitDir), resolve(cwd, common))) throw new Error('Worktree 不属于绑定仓库')
+  if (ref.stdout.trim() !== branch) throw new Error('Worktree 不在预期的任务分支上')
+}
+
 export async function createGitWorktree(params: {
   repoPath: string
   branchName: string
@@ -65,6 +88,8 @@ export async function createGitWorktree(params: {
   mkdirSync(dirname(absWt), { recursive: true })
 
   if (existsSync(absWt)) {
+    try { await assertCheckout(repoPath, absWt, branchName) }
+    catch (error) { return { ok: false, worktreePath: absWt, branchName, message: String(error) } }
     return { ok: true, worktreePath: absWt, branchName, message: `复用已有 Worktree: ${absWt}` }
   }
 
@@ -122,10 +147,10 @@ export function parseUnifiedDiff(diffText: string): DiffFile[] {
         continue
       }
       if (!firstHunk) continue
-      if (line.startsWith('+') && !line.startsWith('+++')) {
+      if (line.startsWith('+')) {
         adds++
         lines.push({ n1: null, n2: newLine++, type: 'add', text: line.slice(1) })
-      } else if (line.startsWith('-') && !line.startsWith('---')) {
+      } else if (line.startsWith('-')) {
         dels++
         lines.push({ n1: oldLine++, n2: null, type: 'del', text: line.slice(1) })
       } else if (line.startsWith(' ')) {
@@ -133,11 +158,27 @@ export function parseUnifiedDiff(diffText: string): DiffFile[] {
       }
     }
 
-    if (lines.length > 0) {
+    if (headerMatch) {
       files.push({ name: fileName, adds, dels, hunk: firstHunk, lines })
     }
   }
   return files
+}
+
+// Include new files without staging them in the developer's index before approval.
+export async function snapshot(cwd: string) {
+  const index = join(tmpdir(), 'orcaflow-index-' + randomUUID())
+  try {
+    const git = async (...args: string[]) => (await runGit(cwd, args, index)).stdout
+    const head = (await git('rev-parse', 'HEAD')).trim()
+    await git('read-tree', head)
+    await git('add', '-A', '--', '.')
+    const tree = (await git('write-tree')).trim()
+    const diff = await git('-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', head, tree, '--')
+    return { head, tree, diff, files: parseUnifiedDiff(diff) }
+  } finally {
+    if (existsSync(index)) unlinkSync(index)
+  }
 }
 
 export async function getWorktreeDiff(worktreePath: string): Promise<{
@@ -152,9 +193,9 @@ export async function getWorktreeDiff(worktreePath: string): Promise<{
   try {
     const [statusRes, diffRes] = await Promise.all([
       runGit(worktreePath, ['status', '--short']),
-      runGit(worktreePath, ['diff', 'HEAD'])
+      snapshot(worktreePath)
     ])
-    const files = parseUnifiedDiff(diffRes.stdout)
+    const files = diffRes.files
     return { ok: true, files, statusSummary: statusRes.stdout.trim() }
   } catch (err) {
     return { ok: false, files: [], statusSummary: '', error: err instanceof Error ? err.message : String(err) }

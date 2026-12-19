@@ -132,6 +132,7 @@ export function registerIpcHandlers(
   })
   ipcMain.handle('engine:retry', async (_e, workItemId: string) => engine.retryCurrentNode(workItemId))
   ipcMain.handle('engine:pause', (_e, workItemId: string) => engine.pauseRun(workItemId))
+  ipcMain.handle('engine:withdraw', (_e, workItemId: string) => engine.withdraw(workItemId))
   ipcMain.handle('engine:guiLeaseStatus', () => engine.getGuiLeaseStatus())
   ipcMain.handle('engine:releaseGuiLease', (_e, runId?: string) => engine.releaseGuiLease(runId))
 

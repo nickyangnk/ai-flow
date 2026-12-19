@@ -19,7 +19,7 @@ export function normalizeBaseUrl(raw: string): string {
 export async function callLlmCompletion(
   provider: LlmApiProvider,
   messages: LlmChatMessage[],
-  options?: { maxTokens?: number; timeoutMs?: number }
+  options?: { maxTokens?: number; timeoutMs?: number; signal?: AbortSignal }
 ): Promise<LlmCompletionResult> {
   const started = Date.now()
   if (!provider.baseUrl.trim()) {
@@ -34,6 +34,9 @@ export async function callLlmCompletion(
 
   const base = normalizeBaseUrl(provider.baseUrl)
   const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (options?.signal?.aborted) cancel()
+  options?.signal?.addEventListener('abort', cancel)
   const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? 25000)
 
   try {
@@ -122,6 +125,7 @@ export async function callLlmCompletion(
       error: err instanceof Error ? err.message : String(err)
     }
   } finally {
+    options?.signal?.removeEventListener('abort', cancel)
     clearTimeout(timer)
   }
 }

@@ -62,6 +62,7 @@ export interface LlmApiProvider {
 }
 
 export interface AiEngineConfig {
+  autoPush?: boolean
   defaultMode: AiExecutionMode
   defaultCliId: string
   defaultApiProviderId: string
@@ -105,6 +106,12 @@ export interface SubtaskPlan {
 }
 
 export interface SubTask extends Partial<SubtaskPlan> {
+  baseCommit?: string
+  reviewedTree?: string
+  commitId?: string
+  pushed?: boolean
+  engineKey?: string
+  testResult?: { status: 'passed' | 'failed' | 'skipped'; command: string; exitCode?: number; log: string; tail: string }
   repo: string
   repoPath?: string
   branch: string
@@ -195,6 +202,15 @@ export interface ReviewScores {
   safety: number
 }
 
+export interface CodeReview {
+  engine: string
+  decision: 'approve' | 'reject' | 'manual'
+  scores?: ReviewScores
+  summary: string
+  riskFlags: string[]
+  inlineFindings: Array<{ repo: string; file: string; line: number; severity: string; comment: string }>
+}
+
 export interface KbConflict {
   baseline?: string
   targetFile: string
@@ -213,12 +229,15 @@ export interface ApprovalItem {
   stopType: StopType
   stopTag: string
   stopReason: string
-  scores: ReviewScores
+  scores?: ReviewScores
   time: string
   kbConflict?: KbConflict
 }
 
 export interface InlineComment {
+  itemId?: string
+  file?: string
+  side?: 'old' | 'new'
   id: string
   repo: string
   line: number
@@ -421,6 +440,8 @@ export interface NodeExecutionRecord {
 }
 
 export interface WorkflowRunRecord {
+  review?: CodeReview
+  pendingSubmission?: { nodeIndex: number; push: boolean }
   pendingConflict?: KbConflict
   runId: string
   workItemId: string

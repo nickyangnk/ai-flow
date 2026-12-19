@@ -13,10 +13,10 @@ interface InboxViewProps {
     action: 'approve' | 'reject',
     comment: string,
     attachments?: AttachmentImage[]
-  ) => void
+  ) => Promise<boolean>
   onUpdateDoc: (itemId: string, field: 'reqDoc' | 'solDoc', value: string) => void
   onSetKbResolution: (appId: string, mode: 'update_kb' | 'keep_kb' | 'exception_only') => void
-  onAddInlineComment: (repo: string, line: number, text: string) => void
+  onAddInlineComment: (itemId: string, repo: string, file: string, side: 'old' | 'new', line: number, text: string) => void
   onDeleteInlineComment: (id: string) => void
   onRefreshWorktreeDiff: (itemId: string, subIdx: number) => void
   onOpenTrace: (itemId: string, tab?: string) => void
@@ -33,7 +33,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
   const [attachmentDrafts, setAttachmentDrafts] = useState<Record<string, AttachmentImage[]>>({})
   const [edits, setEdits] = useState<Record<string, { value: string; saving: boolean; error?: string }>>({})
   const revisions = useRef<Record<string, number>>({})
-  const [composer, setComposer] = useState<{ repo: string; line: number; text: string } | null>(null)
+  const [composer, setComposer] = useState<{ itemId: string; repo: string; file: string; side: 'old' | 'new'; line: number; text: string } | null>(null)
 
   const filterDefs = [
     { k: 'all', l: '全部' },
@@ -99,9 +99,13 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
     if (window.orcaFlow?.shell) void window.orcaFlow.shell.openPath(fp)
   }
 
-  const submitApprove = (action: 'approve' | 'reject'): void => {
-    if (!curApp || pendingEdit) return
-    props.onApprove(curApp.id, action, draftVal, draftImgs)
+  const [submitting, setSubmitting] = useState(false)
+  const submitApprove = async (action: 'approve' | 'reject'): Promise<void> => {
+    if (!curApp || pendingEdit || submitting) return
+    setSubmitting(true)
+    try {
+      if (!await props.onApprove(curApp.id, action, draftVal, draftImgs)) return
+    } finally { setSubmitting(false) }
     setCommentDrafts((prev) => ({ ...prev, [curApp.id]: '' }))
     setAttachmentDrafts((prev) => ({ ...prev, [curApp.id]: [] }))
   }
@@ -154,7 +158,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
           </button>
           {opts.rejectLabel && (
             <button
-              disabled={pendingEdit}
+              disabled={pendingEdit || submitting}
               onClick={() => submitApprove('reject')}
               className="px-3.5 py-2 rounded-md border tint-warning text-xs font-medium cursor-pointer select-none shrink-0"
             >
@@ -162,11 +166,11 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
             </button>
           )}
           <button
-            disabled={pendingEdit}
+            disabled={pendingEdit || submitting}
             onClick={() => submitApprove('approve')}
             className="px-4 py-2 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold cursor-pointer select-none shrink-0"
           >
-            {opts.approveLabel}
+            {submitting ? '处理中…' : opts.approveLabel}
           </button>
         </div>
       </div>
@@ -328,14 +332,14 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                 </span>
                 <span className="text-[var(--foreground)] leading-relaxed">{curApp.stopReason}</span>
               </div>
-              <button
+              {curApp.scores && <button
                 onClick={() => setShowScores((v) => !v)}
                 className="shrink-0 text-[var(--primary)] hover:underline cursor-pointer select-none"
               >
                 {showScores ? '收起四维预审 ▴' : '展开四维预审 ▾'}
-              </button>
+              </button>}
             </div>
-            {showScores && <ScoreBars scores={curApp.scores} minConfidence={state.guardrails.minConfidence} />}
+            {showScores && curApp.scores && <ScoreBars scores={curApp.scores} minConfidence={state.guardrails.minConfidence} />}
           </div>
 
           {/* Main Body by Gate Kind */}
@@ -343,8 +347,9 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
             (() => {
               const sub = it.subtasks[activeRepoIdx] || it.subtasks[0]
               const hasFiles = Boolean(sub?.files && sub.files.length > 0)
-              const itemRepos = it.subtasks.map((s) => s.repo)
-              const itemCmtCount = state.inlineComments.filter((c) => itemRepos.includes(c.repo)).length
+              const review = state.workflowRuns[it.id]?.review
+              const comments = state.inlineComments.filter(c => c.itemId === it.id)
+              const itemCmtCount = comments.length
               return (
                 <>
                   <div className="px-6 py-2 border-b border-[var(--border)] bg-[var(--sidebar)] flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -372,6 +377,17 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                     </div>
                   </div>
                   <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                    {review && <section className="rounded-lg border border-[var(--border)] p-3 text-xs space-y-2">
+                      <b>独立审查 · {review.engine || '未配置'} · {{approve:'建议通过',reject:'建议打回',manual:'人工复核'}[review.decision]}</b>
+                      <p className="whitespace-pre-wrap">{review.summary}</p>
+                      {review.riskFlags.length > 0 && <p className="text-[var(--warning)]">{review.riskFlags.join(' · ')}</p>}
+                      {!review.scores && <p>请在系统设置中核对独立审查引擎，进入流水线重试当前节点。</p>}
+                    </section>}
+                    {sub?.testResult && <details className="text-xs">
+                      <summary className="cursor-pointer">测试输出 · {sub.testResult.command || '未配置'} · {sub.tests}</summary>
+                      <pre className="mono whitespace-pre-wrap break-all my-2">{sub.testResult.tail}</pre>
+                      <span className="select-text">完整日志 {sub.testResult.log}</span>
+                    </details>}
                     {hasFiles ? (
                       sub.files!.map((f) => (
                         <div
@@ -391,13 +407,16 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                               const cls = l.type === 'add' ? 'diff-add' : l.type === 'del' ? 'diff-del' : ''
                               const sym = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '
                               const ln = l.n2 ?? l.n1 ?? idx
-                              const cmts = state.inlineComments.filter((c) => c.repo === sub.repo && c.line === ln)
-                              const isComp = composer && composer.repo === sub.repo && composer.line === ln
+                              const side = l.n2 === null ? 'old' : 'new'
+                              const cmts = comments.filter(c => c.repo === sub.repo && c.file === f.name && c.side === side && c.line === ln)
+                              const findings = review?.inlineFindings.filter(c => c.repo === sub.repo && c.file === f.name && c.line === ln)
+                              const isComp = composer && composer.itemId === it.id && composer.repo === sub.repo && composer.file === f.name && composer.side === side && composer.line === ln
                               return (
                                 <React.Fragment key={`${f.name}-${idx}`}>
+                                  {findings?.map((c, i) => <div key={i} className="px-4 py-2 tint-warning whitespace-pre-wrap">审查 · {c.severity} · L{ln}　{c.comment}</div>)}
                                   <div className={`group flex items-stretch ${cls}`}>
                                     <button
-                                      onClick={() => setComposer({ repo: sub.repo, line: ln, text: '' })}
+                                      onClick={() => setComposer({ itemId: it.id, repo: sub.repo, file: f.name, side, line: ln, text: '' })}
                                       title="在此行添加审核批注"
                                       className="w-7 shrink-0 text-center py-1 text-[var(--primary)] opacity-35 group-hover:opacity-100 font-bold cursor-pointer select-none"
                                     >
@@ -448,7 +467,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                                         onChange={(e) => setComposer({ ...composer, text: e.target.value })}
                                         onKeyDown={(e) => {
                                           if (e.key === 'Enter' && composer.text.trim()) {
-                                            props.onAddInlineComment(composer.repo, composer.line, composer.text.trim())
+                                            props.onAddInlineComment(it.id, composer.repo, composer.file, composer.side, composer.line, composer.text.trim())
                                             setComposer(null)
                                           }
                                           if (e.key === 'Escape') setComposer(null)
@@ -459,7 +478,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                                       <button
                                         onClick={() => {
                                           if (composer.text.trim()) {
-                                            props.onAddInlineComment(composer.repo, composer.line, composer.text.trim())
+                                            props.onAddInlineComment(it.id, composer.repo, composer.file, composer.side, composer.line, composer.text.trim())
                                             setComposer(null)
                                           }
                                         }}
@@ -500,7 +519,7 @@ export function InboxView(props: InboxViewProps): React.JSX.Element {
                   {renderDecisionBar({
                     placeholder: '输入审核意见或打回修改说明...',
                     rejectLabel: `打回修改${itemCmtCount > 0 ? ` (含 ${itemCmtCount} 条批注)` : ''}`,
-                    approveLabel: '✓ 审核通过'
+                    approveLabel: state.aiEngine.autoPush ? '通过并提交推送' : '通过并本地提交'
                   })}
                 </>
               )

@@ -75,7 +75,7 @@ export function App(): React.JSX.Element {
   const [studioTab, setStudioTab] = useState<'workflow' | 'policy'>('workflow')
   const [pluginInitCat, setPluginInitCat] = useState<string>('all')
 
-  // Live runtime state (real CLI agents, deploy logs, simulation)
+  // Live runtime state (real CLI agents, deploy logs)
   const [detectedAgents, setDetectedAgents] = useState<AgentDetectionResult[]>([])
   const [detectingAgents, setDetectingAgents] = useState(false)
   const [agentLogs, setAgentLogs] = useState<AgentOutputEvent[]>([])
@@ -88,8 +88,6 @@ export function App(): React.JSX.Element {
   })
   const [activeRunIds, setActiveRunIds] = useState<string[]>([])
   const [lastDeployResult, setLastDeployResult] = useState<DeployExecutionResult | null>(null)
-  const [simRunning, setSimRunning] = useState(false)
-  const simTimersRef = useRef<number[]>([])
 
   // Modals / Drawers
   const [showNewItemModal, setShowNewItemModal] = useState(false)
@@ -224,7 +222,6 @@ export function App(): React.JSX.Element {
       unsubEngineState?.()
       unsubEngineLog?.()
       unsubGuiLease?.()
-      simTimersRef.current.forEach((t) => window.clearTimeout(t))
     }
   }, [showToast])
 
@@ -590,11 +587,11 @@ export function App(): React.JSX.Element {
     action: 'approve' | 'reject',
     comment: string,
     attachments: AttachmentImage[] = []
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const app = state.approvals.find((a) => a.id === appId)
-    if (!app) return
+    if (!app) return false
     const item = state.workItems.find((w) => w.id === app.itemId)
-    if (!item) return
+    if (!item) return false
 
     // If this work item is managed by the real Workflow DAG Engine, delegate to engine.resumeGate!
     if (hasApi() && state.workflowRuns?.[item.id]) {
@@ -606,7 +603,7 @@ export function App(): React.JSX.Element {
       })
       if (!res.ok) {
         showToast(`引擎恢复失败：${res.error || '未知错误'}`, 'warn')
-        return
+        return false
       }
       showToast(
         action === 'approve' && app.kbConflict?.resolution === 'keep_kb'
@@ -616,7 +613,7 @@ export function App(): React.JSX.Element {
           : `${item.id} 已打回，Workflow 引擎正携带意见回退上游 Agent 重做`,
         action === 'approve' ? 'success' : 'warn'
       )
-      return
+      return true
     }
 
     const attSuffix =
@@ -641,7 +638,7 @@ export function App(): React.JSX.Element {
           kbPrevContent = res.prevContent
         } catch (err) {
           showToast(`自动写回 .kb/ 文件失败：${err instanceof Error ? err.message : String(err)}`, 'warn')
-          return
+          return false
         }
       }
       kbSyncNote = `已自动更新磁盘 ${kbConflict.targetFile} 并同步至 ${state.activeKbProvider}`
@@ -713,32 +710,10 @@ export function App(): React.JSX.Element {
         }
       })
 
-      // Update matching autopilot run so there are no zombie cards
-      const nextRuns = prev.autopilotRuns.map((r) => {
-        if (r.itemId !== item.id) return r
-        if (action === 'approve') {
-          return {
-            ...r,
-            status: 'completed' as const,
-            currentStep: 6,
-            stopReason: null,
-            liveLog: `[人工放行] ${app.gateLabel} 已通过${kbSyncNote ? `；${kbSyncNote}` : ''}，工作流继续推进。`
-          }
-        }
-        return {
-          ...r,
-          status: 'running' as const,
-          currentStep: Math.max(1, r.currentStep - 1),
-          stopReason: null,
-          liveLog: `[人工打回] 意见：${comment || '请重新审视方案与代码'} → 已重新派发给 ${r.coder}`
-        }
-      })
-
       return {
         ...prev,
         approvals: nextApprovals,
         workItems: nextItems,
-        autopilotRuns: nextRuns,
         kbHistory: nextKbHistory
       }
     })
@@ -748,241 +723,27 @@ export function App(): React.JSX.Element {
     } else {
       showToast(`${item.id} 已退回 AI 重写`, 'warn')
     }
+    return true
   }
 
-  // Autopilot Simulation, Emergency Brake, Revert, Scanner
-  const handleStartSim = (): void => {
-    if (simRunning) return
-    setSimRunning(true)
-    const simId = `BUG-${Math.floor(400 + Math.random() * 500)}`
-    const runId = `AUTO-${Date.now().toString().slice(-4)}`
-
-    const newItem: WorkItem = {
-      id: simId,
-      type: 'prod_defect',
-      source: '告警雷达',
-      title: '优惠券核销并发重入导致偶发重复扣减',
-      stageIdx: 0,
-      env: 'none',
-      retryCount: 0,
-      changeSummary: '对 coupon-service 核销入口增加 Redis 分布式锁 + 幂等流水号校验',
-      subtasks: [
-        {
-          repo: curSpace.repos[0]?.name || 'order-service',
-          repoPath: curSpace.repos[0]?.localPath || '',
-          branch: `fix/${simId.toLowerCase()}`,
-          worktree: `.worktrees/${simId.toLowerCase()}`,
-          agent: 'Claude Code',
-          status: 'AI 自动认领',
-          tests: '待运行'
-        }
-      ],
-      intakeDoc: `来源：线上 Sentry 告警自动巡检命中。\n问题：高并发场景下优惠券核销存在 12ms 竞态窗口。`,
-      reqDoc: `### 需求目标\n1. 对核销接口增加分布式互斥锁与幂等流水表唯一索引。\n2. 补充并发 20 线程单测验证。`,
-      solDoc: `### 技术方案\n在 CouponRedeemService 引入 Redis NX 锁（TTL 5s）并复用既有幂等表。`,
-      defects: [],
-      kbLogs: [{ time: nowTime(), action: '巡检认领', file: `items/${simId}/intake.md`, note: 'AI 巡检自动建单' }]
-    }
-
-    updateState((prev) => ({
-      ...prev,
-      workItems: [newItem, ...prev.workItems],
-      autopilotRuns: [
-        {
-          id: runId,
-          itemId: simId,
-          type: 'prod_defect',
-          title: newItem.title,
-          repo: newItem.subtasks[0].repo,
-          status: 'running',
-          currentStep: 0,
-          coder: 'Claude Code',
-          reviewer: 'Codex Reviewer',
-          scores: { req: 92, arch: 90, test: 88, safety: 94 },
-          totalScore: 91,
-          liveLog: `[${nowTime()}] 巡检雷达命中 ${simId}，正在拉取上下文与 .kb/ 领域规范...`,
-          stopReason: null,
-          reverted: false
-        },
-        ...prev.autopilotRuns
-      ]
-    }))
-
-    const steps = [
-      { delay: 1100, step: 1, stageIdx: 2, log: '需求/方案自动生成完毕，.kb/ 一致性检查通过（无冲突）' },
-      { delay: 2300, step: 2, stageIdx: 3, log: '已拉起隔离 Git Worktree，Claude Code 正在编写分布式锁与单测...' },
-      { delay: 3600, step: 3, stageIdx: 4, log: '编审分离审查：Codex Reviewer 打分 96/100（高于阈值，自动放行）' },
-      { delay: 4900, step: 4, stageIdx: 6, log: 'Dev / Test / Staging 自动化回归全部 PASS（24/24 用例通过）' },
-      {
-        delay: 6100,
-        step: 5,
-        stageIdx: 8,
-        done: true,
-        log: '已落盘变更摘要至 .kb/ 并推入预上线池，等待统一批次或生产安全锁放行。'
-      }
-    ]
-
-    simTimersRef.current = steps.map((st) =>
-      window.setTimeout(() => {
-        updateState((prev) => ({
-          ...prev,
-          workItems: prev.workItems.map((w) =>
-            w.id === simId ? { ...w, stageIdx: st.stageIdx, env: st.done ? 'ready_prod' : w.env } : w
-          ),
-          autopilotRuns: prev.autopilotRuns.map((r) =>
-            r.id === runId
-              ? {
-                  ...r,
-                  currentStep: st.done ? 6 : st.step,
-                  status: st.done ? 'completed' : 'running',
-                  totalScore: st.done ? 96 : r.totalScore,
-                  liveLog: `[${nowTime()}] ${st.log}`
-                }
-              : r
-          )
-        }))
-        if (st.done) {
-          setSimRunning(false)
-          showToast(`AI 全流程实景推演完成：${simId} 已自动送入预上线池`, 'success')
-        }
-      }, st.delay)
-    )
+  const handleManualScan = async (): Promise<void> => {
+    if (!hasApi()) return
+    try {
+      const result = await window.orcaFlow.feedback.sync()
+      showToast(result.warning || '反馈同步完成，新增 ' + result.imported + ' 项，启动 ' + result.started + ' 项', result.warning ? 'warn' : 'info')
+    } catch (error) { showToast(String(error), 'warn') }
   }
 
-  const handleEmergencyBrake = (runId: string): void => {
-    const run = state.autopilotRuns.find((r) => r.id === runId)
-    if (!run) return
-    updateState((prev) => ({
-      ...prev,
-      autopilotRuns: prev.autopilotRuns.map((r) =>
-        r.id === runId
-          ? {
-              ...r,
-              status: 'paused_manual',
-              stopReason: '人工触发紧急刹车，已暂停自动驾驶并转入待处理队列',
-              liveLog: `[${nowTime()}] ⛔ 人工按下紧急刹车，执行已暂停`
-            }
-          : r
-      ),
-      approvals: prev.approvals.some((a) => a.itemId === run.itemId)
-        ? prev.approvals
-        : [
-            {
-              id: `APP-BRK-${Date.now().toString().slice(-4)}`,
-              itemId: run.itemId,
-              gateKind: 'code_review',
-              gateLabel: '紧急接管审核',
-              stopType: 'manual_brake',
-              stopTag: '人工刹车',
-              stopReason: '操作员在自治中控台主动按下紧急刹车，已挂起后续自动推进等待人工复核。',
-              scores: run.scores,
-              time: '刚刚'
-            },
-            ...prev.approvals
-          ]
-    }))
-    showToast(`已对 ${run.itemId} 执行紧急刹车并转入「待我处理」`, 'warn')
+  const handleEmergencyBrake = async (id: string): Promise<void> => {
+    if (!hasApi()) return
+    const result = await window.orcaFlow.engine.pause(id)
+    showToast(result.ok ? '已暂停工作流' : '任务状态已变化，请刷新', result.ok ? 'info' : 'warn')
   }
 
-  const handleRevertRun = (runId: string): void => {
-    const run = state.autopilotRuns.find((r) => r.id === runId)
-    if (!run) return
-    updateState((prev) => ({
-      ...prev,
-      autopilotRuns: prev.autopilotRuns.map((r) =>
-        r.id === runId ? { ...r, reverted: true, liveLog: `[${nowTime()}] ↩ 已事后撤回并移出未发布上线计划` } : r
-      ),
-      workItems: prev.workItems.map((w) => (w.id === run.itemId ? { ...w, stageIdx: 4, env: 'staging' } : w)),
-      selectedPoolIds: prev.selectedPoolIds.filter((id) => id !== run.itemId),
-      releasePlans: prev.releasePlans.map((p) =>
-        p.status !== 'released' ? { ...p, itemIds: p.itemIds.filter((id) => id !== run.itemId) } : p
-      )
-    }))
-    showToast(`已事后撤回 ${run.itemId} 并将其从未发布上线计划中移出`, 'warn')
-  }
-
-  const handleManualScan = (): void => {
-    const newFeedId = `TICKET-${Math.floor(900 + Math.random() * 90)}`
-    updateState((prev) => ({
-      ...prev,
-      scanner: {
-        ...prev.scanner,
-        lastSyncTime: nowTime(),
-        feed: [
-          {
-            id: newFeedId,
-            type: 'ticket',
-            title: '导出中心 CSV 中文表头在 Excel 下偶发乱码（缺 UTF-8 BOM）',
-            status: 'skipped',
-            reason: '默认跳过（可手动强制认领进入自动驾驶）',
-            time: nowTime()
-          },
-          ...prev.scanner.feed
-        ]
-      }
-    }))
-    showToast(`巡检扫描完成：发现 1 条新工单 ${newFeedId}`, 'info')
-  }
-
-  const handleForceClaim = (feedIdx: number): void => {
-    const feed = state.scanner.feed[feedIdx]
-    if (!feed) return
-    updateState((prev) => {
-      const nextFeed = prev.scanner.feed.map((f, i) =>
-        i === feedIdx ? { ...f, status: 'claimed' as const, reason: '人工强制认领 → 已派发至 AI 泳道' } : f
-      )
-      const exists = prev.workItems.some((w) => w.id === feed.id)
-      const addedItem: WorkItem = {
-        id: feed.id,
-        type: feed.type,
-        source: '强制认领',
-        title: feed.title,
-        stageIdx: 1,
-        env: 'none',
-        retryCount: 0,
-        subtasks: [
-          {
-            repo: curSpace.repos[0]?.name || 'order-service',
-            repoPath: curSpace.repos[0]?.localPath || '',
-            branch: `ai/${feed.id.toLowerCase()}`,
-            worktree: `.worktrees/${feed.id.toLowerCase()}`,
-            agent: 'Claude Code',
-            status: '方案生成中',
-            tests: '待运行'
-          }
-        ],
-        intakeDoc: `来源：巡检雷达人工强制认领。\n标题：${feed.title}`,
-        reqDoc: `### 需求说明\n${feed.title}`,
-        solDoc: `### 待生成技术方案\nAI 正在分析代码库与 .kb/ 上下文...`,
-        defects: [],
-        kbLogs: [{ time: nowTime(), action: '强制认领', file: `items/${feed.id}/intake.md`, note: '人工加入 AI 泳道' }]
-      }
-      return {
-        ...prev,
-        scanner: { ...prev.scanner, feed: nextFeed },
-        workItems: exists ? prev.workItems : [addedItem, ...prev.workItems],
-        autopilotRuns: [
-          {
-            id: `AUTO-FC-${Date.now().toString().slice(-3)}`,
-            itemId: feed.id,
-            type: feed.type,
-            title: feed.title,
-            repo: curSpace.repos[0]?.name || 'order-service',
-            status: 'running',
-            currentStep: 1,
-            coder: 'Claude Code',
-            reviewer: 'Codex Reviewer',
-            scores: { req: 90, arch: 89, test: 88, safety: 92 },
-            totalScore: 90,
-            liveLog: `[${nowTime()}] 人工强制认领，已启动需求/方案拆解`,
-            stopReason: null,
-            reverted: false
-          },
-          ...prev.autopilotRuns
-        ]
-      }
-    })
-    showToast(`已强制认领 ${feed.id} 并加入实时自动驾驶泳道`, 'success')
+  const handleRevertRun = async (id: string): Promise<void> => {
+    if (!hasApi() || !window.confirm('撤回 ' + id + ' 的本地任务分支提交，并从待审批的上线计划中移除？已推送或已发布的任务无法撤回。')) return
+    const result = await window.orcaFlow.engine.withdraw(id)
+    showToast(result.ok ? '已撤回 ' + id : result.error || '撤回失败', result.ok ? 'success' : 'warn')
   }
 
   // Defect loop simulation (Code bug vs Requirement mismatch -> KB conflict)
@@ -1596,7 +1357,7 @@ export function App(): React.JSX.Element {
     {
       k: 'autopilot',
       label: 'AI 自治中控台',
-      badge: state.autopilotRuns.filter((r) => r.status === 'running').length || undefined,
+      badge: Object.values(state.workflowRuns).filter((r) => r.status === 'running').length || undefined,
       badgeCls: 'tint-primary'
     },
     {
@@ -1702,7 +1463,7 @@ export function App(): React.JSX.Element {
             onClick={handleManualScan}
             className="px-2.5 py-1.5 rounded-md border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer"
           >
-            ↻ 同步{curSpace.syncSource}
+            ↻ 同步反馈
           </button>
           <button
             onClick={openNewItemModal}
@@ -1812,8 +1573,6 @@ export function App(): React.JSX.Element {
           {view === 'autopilot' && (
             <AutopilotView
               state={state}
-              simRunning={simRunning}
-              onStartSim={handleStartSim}
               onOpenPolicy={() => {
                 setStudioTab('policy')
                 setView('studio')
@@ -1827,7 +1586,6 @@ export function App(): React.JSX.Element {
                 updateState((prev) => ({ ...prev, scanner: { ...prev.scanner, enabled } }))
               }
               onManualScan={handleManualScan}
-              onForceClaim={handleForceClaim}
             />
           )}
 
@@ -1836,7 +1594,7 @@ export function App(): React.JSX.Element {
               state={state}
               selectedApprovalId={selectedApprovalId}
               onSelectApproval={setSelectedApprovalId}
-              onApprove={(id, act, comment, atts) => void handleApprove(id, act, comment, atts)}
+              onApprove={handleApprove}
               onUpdateDoc={(itemId, field, value) =>
                 setState((prev) => ({
                   ...prev,
@@ -1853,10 +1611,10 @@ export function App(): React.JSX.Element {
                   )
                 }))
               }
-              onAddInlineComment={(repo, line, text) =>
+              onAddInlineComment={(itemId, repo, file, side, line, text) =>
                 updateState((prev) => ({
                   ...prev,
-                  inlineComments: [...prev.inlineComments, { id: `CMT-${Date.now()}`, repo, line, text }]
+                  inlineComments: [...prev.inlineComments, { id: crypto.randomUUID(), itemId, repo, file, side, line, text }]
                 }))
               }
               onDeleteInlineComment={(id) =>

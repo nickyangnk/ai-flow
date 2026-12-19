@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type {
   CliAgentProfile,
@@ -16,6 +17,7 @@ import type { RepoIndex } from '../services/repo-indexer'
 export type AiTaskRole = 'analysis' | 'coding' | 'reviewer'
 
 export interface AiExecutionRequest {
+  signal?: AbortSignal
   repoIndex?: RepoIndex[]
   tencentDocLinks?: string[]
   kbMeta?: ReturnType<typeof readMetaKbContext>
@@ -90,7 +92,7 @@ export function readMetaKbContext(space: TeamSpace): Array<{ file: string; conte
   })
 }
 
-function resolveEngineSelection(
+export function resolveEngineSelection(
   state: WorkbenchState,
   role: AiTaskRole
 ): { mode: 'cli' | 'api'; cliProfile?: CliAgentProfile; llmProvider?: LlmApiProvider } {
@@ -109,7 +111,7 @@ function resolveEngineSelection(
         : role === 'reviewer'
           ? eng.reviewerApiProviderId
           : eng.defaultApiProviderId
-    const provider = state.llmProviders.find((p) => p.id === apiId) || state.llmProviders[0]
+    const provider = state.llmProviders.find((p) => p.id === apiId && p.enabled)
     return { mode: 'api', llmProvider: provider }
   }
 
@@ -119,7 +121,7 @@ function resolveEngineSelection(
       : role === 'reviewer'
         ? eng.reviewerCliId
         : eng.defaultCliId
-  const profile = state.agentProfiles.find((p) => p.id === cliId) || state.agentProfiles[0]
+  const profile = state.agentProfiles.find((p) => p.id === cliId)
   return { mode: 'cli', cliProfile: profile }
 }
 
@@ -128,6 +130,7 @@ function resolveEngineSelection(
  * according to Settings, enforcing the structured `.orca-run` context.json / result.json protocol.
  */
 export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutionResponse> {
+  req.signal?.throwIfAborted()
   const started = Date.now()
   mkdirSync(req.stepDir, { recursive: true })
   const contextPath = join(req.stepDir, 'context.json')
@@ -211,7 +214,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
         { role: 'system', content: req.systemPrompt },
         { role: 'user', content: req.userPrompt }
       ],
-      { maxTokens: 3000, timeoutMs: Math.min(timeoutMs, 120_000) }
+      { maxTokens: req.role === 'coding' ? 8192 : 4096, timeoutMs: Math.min(timeoutMs, 120_000), signal: req.signal }
     )
 
     if (!res.ok) {
@@ -247,7 +250,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
   }
 
   const engineLabel = `cli:${profile.id}`
-  const cliRunId = `eng-${req.runId}-${req.stepIndex}-${Date.now()}`
+  const cliRunId = `eng-${req.runId}-${req.stepIndex}-${randomUUID()}`
   let combinedPrompt = `${req.systemPrompt}\n\n---\n\n${req.userPrompt}`
   // CLI profiles without stdin cannot reliably pass multi-line repository data through cmd.exe.
   const useFile = !profile.stdinPrompt && (process.platform === 'win32' || combinedPrompt.length > 24000)
@@ -312,6 +315,7 @@ export async function executeAiNode(req: AiExecutionRequest): Promise<AiExecutio
         }
       }
     }).then((startRes) => {
+      if (req.signal?.aborted) stopCliAgentRun(cliRunId)
       if (!startRes.ok) {
         finish(false, startRes.error || `启动 ${profile.name} 失败`)
       }

@@ -42,9 +42,7 @@ export function matchesHighRiskPattern(paths: string[], patternCsv: string): str
   const regexes = patterns.map((glob) => {
     const escaped = glob
       .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*\*\//g, '(?:.*/)?')
-      .replace(/\*\*/g, '.*')
-      .replace(/\*/g, '[^/]*')
+      .replace(/\*\*\/|\*\*|\*/g, token => token === '**/' ? '(?:.*/)?' : token === '**' ? '.*' : '[^/]*')
     return { glob, re: new RegExp(`^${escaped}$`, 'i') }
   })
 
@@ -60,6 +58,7 @@ export function matchesHighRiskPattern(paths: string[], patternCsv: string): str
 }
 
 export function resolveGateKind(node: WorkflowNode): GateKind {
+  if (node.policyKey === 'code_review' || node.adapter === 'orca_diff') return 'code_review'
   if (node.policyKey === 'requirement' || /req|需求/i.test(node.id + node.name)) {
     return 'requirement_confirm'
   }
@@ -70,7 +69,7 @@ export function resolveGateKind(node: WorkflowNode): GateKind {
 }
 
 export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationResult {
-  const { node, workItem, policyMatrix, guardrails, spaceRepos, hasKbConflict, touchedFiles = [], confidenceScore = 92 } = input
+  const { node, workItem, policyMatrix, guardrails, spaceRepos, hasKbConflict, touchedFiles = [], confidenceScore } = input
   const gateKind = resolveGateKind(node)
 
   // Determine effective mode: node override takes precedence over 6x3 policy matrix
@@ -133,15 +132,14 @@ export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationRe
     }
   }
 
-  // M2 uses placeholder scores. Never let those authorize a self-update.
-  if (workItem.feedback && node.policyKey === 'code_review') {
+  if (workItem.feedback && gateKind === 'code_review') {
     return {
       effectiveMode: 'human',
       allowAutoPass: false,
       gateKind: 'code_review',
       stopType: 'guardrail',
       stopTag: 'OrcaFlow 自身迭代',
-      stopReason: '独立代码审查尚未接通，请人工核对反馈、代码变更和测试结果。'
+      stopReason: '自身迭代保留人工终审，请核对反馈、独立审查、代码变更和测试结果。'
     }
   }
 
@@ -157,14 +155,16 @@ export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationRe
     }
   }
 
-  if (effectiveMode === 'ai_gated' && confidenceScore < guardrails.minConfidence) {
+  if ((effectiveMode === 'ai_gated' || gateKind === 'code_review') &&
+      (confidenceScore === undefined || confidenceScore < guardrails.minConfidence)) {
     return {
       effectiveMode,
       allowAutoPass: false,
       gateKind,
       stopType: 'low_confidence',
-      stopTag: `⚡ 置信度不足 (${confidenceScore} < ${guardrails.minConfidence})`,
-      stopReason: `AI 独立审查评分 ${confidenceScore}/100 低于自动放行门槛 ${guardrails.minConfidence}，自动刹车转人工复核。`
+      stopTag: '置信度不足',
+      stopReason: confidenceScore === undefined ? '无有效评分，需要人工复核。' :
+        `独立审查评分 ${confidenceScore}/100 低于自动放行门槛 ${guardrails.minConfidence}，转人工复核。`
     }
   }
 
@@ -172,6 +172,6 @@ export function evaluateGatePolicy(input: GateEvaluationInput): GateEvaluationRe
     effectiveMode,
     allowAutoPass: true,
     gateKind,
-    stopReason: `未命中高危红线且评分达标 (${confidenceScore} ≥ ${guardrails.minConfidence})，AI 自动放行并留存审计轨迹。`
+    stopReason: confidenceScore === undefined ? '按权责矩阵自动通过' : `独立审查 ${confidenceScore} 分，自动放行。`
   }
 }

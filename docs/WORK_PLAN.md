@@ -1,6 +1,6 @@
 # OrcaFlow (`ai-flow`) 项目工作计划与跨对话交接文档
 
-> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 已实现并通过本地验收，仍需用真实模型评估分析质量。下一开发里程碑为 M4。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3 和 4.3 节。
+> **2026-12-19 更新**　M1、M2、反馈建单与版本检查已完成。M3 和 M4 的本地功能已实现，真实模型的分析、编码和独立审查仍待验收。下一开发里程碑为 M5。使用步骤见 [README](../README.md)，实现边界见[产品与架构设计](product_and_architecture_design.md)第 2.3、4.3 和 4.4 节。
 >
 > - [仓库根目录](../)（下文命令均从此处运行）
 > - **GitHub 仓库**：`https://github.com/nickyangnk/ai-flow.git`（分支：`main`）
@@ -54,7 +54,7 @@
 
 - [x] 侧栏「意见反馈」支持问题、功能建议、体验改进。本机记录位于 `{userData}/feedback/`，按随机编号单独保存。未选择共享目录时不会外发，离线时可以从「我的反馈」手动补发。
 - [x] 团队成员在「意见反馈 → 收集设置」选择同一个可信共享目录。只在一台维护机的正式空间绑定 `ai-flow` Git 根目录（包含 `workbench/package.json`），再在「收集设置」中选为维护端仓库。保存设置会立即读取已有反馈，之后应用运行期间按巡检间隔读取。按反馈编号在维护机去重，建单写入 `runtime.json` 与对应空间的 `items/{id}/00-intake.md`。
-- [x] 未配置维护端时只记录反馈。维护端默认只建单。自动启动需勾选维护端 L3 开关、选择全局 L3、启用巡检和自动认领、配置分析/编码/审查 API，并在默认流程部署前设置代码审核。已建未启动的任务在全景看板手动启动。M4 完成前反馈代码审核固定转人工。
+- [x] 未配置维护端时只记录反馈。维护端默认只建单。自动启动需勾选维护端 L3 开关、选择全局 L3、启用巡检和自动认领、配置分析/编码/审查 API，并在默认流程部署前设置代码审核。已建未启动的任务在全景看板手动启动。M4 已接入独立审查，反馈任务保留人工终审。
 - [x] 「版本更新」按需比较 `app.getVersion()` 和项目 GitHub Releases 的正式版本，展示更新说明并跳转发布页。尚无可访问版本时明确提示。
 
 **验证记录（2026-12-18）**
@@ -69,7 +69,7 @@
 
 ## 三、阶段进度与工作计划（M3 → M7）
 
-> **M3 待补真实模型验收，下一开发里程碑为 M4。**
+> **M3、M4 待补真实模型验收，下一开发里程碑为 M5。**
 
 ### M3：AI 真实代码仓扫描 + 需求/方案多仓拆分 + `.kb/` 知识库冲突真闭环
 
@@ -89,21 +89,28 @@
 
 - `typecheck`、`test`、`build` 通过，共 45 项测试，含 [13 项 M3 用例](../workbench/src/main/services/__tests__/analysis.test.ts)。覆盖三种裁决、跨空间反馈隔离、拒绝覆盖外部修改和高危仓库审批。
 - 在隔离的 Electron 用户目录中绑定本项目和临时 API 仓库，新建「看板支持 XLSX 导出」并保留 CSV。核实分析请求包含两个仓库摘要、腾讯文档引用及「仅允许 CSV」基线。使用本地模拟响应，验证需求和方案编辑写盘、两仓拆分、规则更新及回滚。未调用外部模型，尚未评价模型独立识别冲突的准确率。
-- [分析契约](../workbench/src/main/services/analysis.ts)与[工作流执行](../workbench/src/main/engine/workflow-engine.ts)已接通。方案确认生成的 `03-branches.json` 记录计划分支，实际创建前 Worktree 路径为空。当前多仓任务在编码节点暂停，M4.1 接入并发调度后替换该暂停逻辑及对应测试。
+- [分析契约](../workbench/src/main/services/analysis.ts)与[工作流执行](../workbench/src/main/engine/workflow-engine.ts)已接通。方案确认生成的 `03-branches.json` 记录计划分支，实际创建前 Worktree 路径为空。M4 已接入并发调度并回写实际路径。
 
 ### M4：多仓库 Worktree 并行编码 + 异构 AI 审查（编审分离）+ 人工 Diff 审核
 
 - **目标**：把「多仓并行编码 → 真实单测 → 编审分离 AI 审查打分与行级批注 → 人工审 Diff / 打回 / 自动提交」彻底做真，并移除 Autopilot 假推演。
 - **具体任务**：
-  - [ ] **M4.1 多仓库 Worktree 批量并发调度**：`coding` 节点遍历 `workItem.subtasks` 所有涉及仓库，并行创建/复用独立 `git worktree`（按规范分支名 `feat/{id}-{repo}`），回写 `03-branches.json`，并通过 `WorkerPool` 并发拉起编码引擎。
-  - [ ] **M4.2 真实测试命令执行与结果回传**：每个子任务编码完成后自动在其 Worktree 中运行仓库配置的 `testCommand`（如 `pnpm test` / `mvn test`），保存完整测试输出到 `runs/{runId}/test-{repo}.log` 并结构化回显通过/失败状态。
-  - [ ] **M4.3 真实编审分离（Heterogeneous AI Reviewer）**：在 `code_review` 节点真正调用「设置 → 独立审查引擎」（校验与编码引擎异构），喂入真实 `git diff HEAD` + 单测报告 + 需求/方案文档，要求返回结构化 JSON `{ decision, scores: { req, arch, test, safety }, summary, riskFlags, inlineFindings: [{ repo, file, line, severity, comment }] }`，彻底替代 M2 里的固定 92 分占位。
-  - [ ] **M4.4 人工 Diff 行级批注打包打回 + 自动 Commit/Push**：人工在「待我处理 - 代码审核」添加的行级批注，点击「打回修改」时自动汇总进 `feedback.json` 精准喂给对应仓库的编码 Agent 重改；点击「审核通过」后自动在各 Worktree 执行 `git add` & `git commit`（可配置是否自动 `git push`）。
-  - [ ] **M4.5 Autopilot 中控台去假推演**：移除前端 `setTimeout` 模拟推演，直接映射真实的 `state.workflowRuns` 实时进度、真实紧急刹车（调 `engine.pause`）与真实事后撤回（`git reset` / 移出未发布上线计划）。
+  - [x] **M4.1 多仓库 Worktree 批量并发调度**：`coding` 节点遍历 `workItem.subtasks` 所有涉及仓库，并行创建/复用独立 `git worktree`（按规范分支名 `feat/{id}-{repo}`），回写 `03-branches.json`，并通过 `WorkerPool` 并发拉起编码引擎。
+  - [x] **M4.2 真实测试命令执行与结果回传**：每个子任务编码完成后自动在其 Worktree 中运行仓库配置的 `testCommand`（如 `pnpm test` / `mvn test`），保存完整测试输出到 `runs/{runId}/test-{repo}.log` 并结构化回显通过/失败状态。
+  - [x] **M4.3 真实编审分离（Heterogeneous AI Reviewer）**：在 `code_review` 节点真正调用「设置 → 独立审查引擎」（校验与编码引擎异构），喂入真实 `git diff HEAD` + 单测报告 + 需求/方案文档，要求返回结构化 JSON `{ decision, scores: { req, arch, test, safety }, summary, riskFlags, inlineFindings: [{ repo, file, line, severity, comment }] }`，彻底替代 M2 里的固定 92 分占位。
+  - [x] **M4.4 人工 Diff 行级批注打包打回 + 自动 Commit/Push**：人工在「待我处理 - 代码审核」添加的行级批注，点击「打回修改」时自动汇总进 `feedback.json` 精准喂给对应仓库的编码 Agent 重改；点击「审核通过」后自动在各 Worktree 执行 `git add` & `git commit`（可配置是否自动 `git push`）。
+  - [x] **M4.5 Autopilot 中控台去假推演**：移除前端 `setTimeout` 模拟推演，直接映射真实的 `state.workflowRuns` 实时进度、真实紧急刹车（调 `engine.pause`）与真实事后撤回（`git reset` / 移出未发布上线计划）。
   - [ ] **M4.6 OrcaFlow 自身迭代验收**　用一条真实反馈验证隔离编码、测试和独立审查。确认低置信度、高风险改动和知识库冲突都会暂停，再评估是否允许反馈任务自动通过代码审核。
 - **验收标准**：在真实本地 Git 仓库跑通一个小型真实需求：自动建 Worktree → 真实 Agent 改代码并跑单测 → 独立审查引擎产出真实 4 维评分与行级批注 → 在工作台审真实 Diff 并验证「打回二改」与「审核通过自动提交」。
 
 ---
+
+**M4 本地验证记录（2026-12-19）**
+
+- `typecheck`、`test`、`build` 通过。共 53 项测试，含 [8 项 M4 集成与协议测试](../workbench/src/main/engine/__tests__/pipeline.test.ts)。覆盖多仓 Git 隔离、测试失败、同源审查、低分与高风险拦截、批注分发、停止排队任务、提交后撤回和本地裸仓库推送失败重试。
+- 桌面验收在独立用户目录进行。临时 Git 仓库使用 OrcaFlow 的 `intake.ts` 副本。创建「腾讯文档链接末尾会保留中文冒号」测试反馈后，巡检自动建单，L3 在代码审核暂停。在第 9 行添加批注并打回，核对 `feedback.json`、编码输入、复测日志和复审 Diff。通过后仅任务分支生成新提交，原分支保持不变。
+- 模型响应由本地测试程序提供。M4.6 仍需在受控环境中对完整项目使用两套真实引擎验收，保留人工终审，关闭自动推送和部署。未经验证前不开放反馈自动放行。
+- [编码与审查](../workbench/src/main/engine/code-pipeline.ts) · [Git 提交与撤回](../workbench/src/main/services/task-git.ts) · [中控台](../workbench/src/renderer/src/components/AutopilotView.tsx)
 
 ### M5：多环境发布（Dev / Test / Staging）与缺陷归因自愈回环
 
@@ -154,5 +161,5 @@
 当你开启一个**新对话**想继续开发时，只需把下面这段话直接发给新对话里的 Agent：
 
 ```text
-请先阅读仓库内的 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3 已通过本地验收，有可用引擎时补做真实模型验收。请按计划开发 M4，从 03-branches.json 与已确认的 subtasks 接入多仓 Worktree 调度，保留反馈仓库隔离和人工审核。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
+请先阅读 docs/WORK_PLAN.md 和 docs/product_and_architecture_design.md。M3、M4 本地验证已通过，真实模型可用后补做 M3、M4.6 验收。请按计划开发 M5，保留已审核的多仓分支、反馈人工终审和撤回保护。每完成一个里程碑都跑通 typecheck、test、build 并提交 git。
 ```

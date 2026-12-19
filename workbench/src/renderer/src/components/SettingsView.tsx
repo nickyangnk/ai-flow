@@ -375,6 +375,12 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
                 onApiChange: (id) => props.onUpdateAiEngine({ reviewerApiProviderId: id })
               })}
 
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={Boolean(eng.autoPush)}
+                  onChange={e => props.onUpdateAiEngine({ autoPush: e.target.checked })} />
+                代码审核通过后自动推送任务分支到 origin（默认仅本地提交）
+              </label>
+              <p className="text-xs text-[var(--muted-foreground)]">API 编码会发送方案目标文件正文，独立审查会发送完整 Diff 和测试日志摘要。请核对模型和仓库的共享范围。</p>
               {sameCodingAndReviewer && state.guardrails.enforceHeterogeneousReview && (
                 <div className="p-3 rounded-lg border tint-warning">
                   提示：当前「编码引擎」与「审查引擎」指向同一个模型/CLI。你开启了编审分离红线，建议为审查引擎选择另一款 CLI 或 LLM API。
